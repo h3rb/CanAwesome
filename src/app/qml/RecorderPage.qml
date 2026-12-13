@@ -348,7 +348,32 @@ Pane {
         onQuitRequested: Qt.quit()
     }
 
+    // The window is no taller than the Record tab needs, so there is no empty space between the settings
+    // and the Record strip. Done when the tab is shown, and never while maximized or full screen.
+    // The other tabs get the window's height back.
+    property int heightBeforeFit: 0
+    function fitWindow() {
+        const w = page.Window.window
+        if (!w || !page.visible || w.visibility !== Window.Windowed) return
+        const need = page.topPadding + page.bottomPadding + pageColumn.implicitHeight
+        const spare = page.height - need
+        if (spare > 1) {
+            if (page.heightBeforeFit === 0) page.heightBeforeFit = w.height
+            w.height = Math.round(w.height - spare)
+        }
+    }
+    function unfitWindow() {
+        const w = page.Window.window
+        if (w && page.heightBeforeFit > 0 && w.visibility === Window.Windowed) w.height = page.heightBeforeFit
+        page.heightBeforeFit = 0
+    }
+    onVisibleChanged: if (visible) Qt.callLater(page.fitWindow); else page.unfitWindow()
+    Component.onCompleted: fitTimer.start()
+    // Once the device lists have filled in.
+    Timer { id: fitTimer; interval: 400; onTriggered: page.fitWindow() }
+
     ColumnLayout {
+        id: pageColumn
         anchors.fill: parent
         spacing: 12
         enabled: true
@@ -590,20 +615,36 @@ Pane {
                         Layout.alignment: Qt.AlignTop
                         spacing: 0
                         Label { text: qsTr("Microphones"); color: "#a1a1aa"; Layout.bottomMargin: 4 }
-                        Repeater {
-                            id: micRepeater
-                            model: rec.microphones
-                            CheckBox {
-                                required property var modelData
-                                property string deviceId: modelData.id
-                                text: modelData.label
-                                ToolTip.visible: hovered
-                                ToolTip.text: qsTr("Record this microphone, on a track of its own so you can fix or mute it later")
-                                // The ones chosen last time; the default microphone before anything was chosen.
-                                checked: saved.microphones === "" ? modelData.isDefault : saved.microphones.split(",").indexOf(modelData.id) >= 0
-                                onCheckedChanged: page.sourcesRev++
-                                Component.onCompleted: Qt.callLater(() => page.sourcesRev++)
-                                Component.onDestruction: Qt.callLater(() => page.sourcesRev++)
+                        // Ten at most in view; more scroll, so a long list does not make the window tall.
+                        ScrollView {
+                            id: micScroll
+                            objectName: "microphoneList"
+                            readonly property real rowHeight: micColumn.children.length > 1 ? micColumn.children[0].implicitHeight : 35
+                            Layout.preferredWidth: micColumn.implicitWidth + (micRepeater.count > 10 ? effectiveScrollBarWidth + 8 : 0)
+                            Layout.preferredHeight: Math.min(micRepeater.count, 10) * rowHeight
+                            visible: micRepeater.count > 0
+                            contentWidth: micColumn.implicitWidth
+                            contentHeight: micColumn.implicitHeight
+                            clip: true
+                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                            Column {
+                                id: micColumn
+                                Repeater {
+                                    id: micRepeater
+                                    model: rec.microphones
+                                    CheckBox {
+                                        required property var modelData
+                                        property string deviceId: modelData.id
+                                        text: modelData.label
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: qsTr("Record this microphone, on a track of its own so you can fix or mute it later")
+                                        // The ones chosen last time; the default microphone before anything was chosen.
+                                        checked: saved.microphones === "" ? modelData.isDefault : saved.microphones.split(",").indexOf(modelData.id) >= 0
+                                        onCheckedChanged: page.sourcesRev++
+                                        Component.onCompleted: Qt.callLater(() => page.sourcesRev++)
+                                        Component.onDestruction: Qt.callLater(() => page.sourcesRev++)
+                                    }
+                                }
                             }
                         }
                         Label { visible: rec.microphones.length === 0; text: qsTr("No microphones found"); color: "#8a8a90" }
