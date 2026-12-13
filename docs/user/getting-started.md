@@ -17,7 +17,7 @@ Until releases are signed, Windows SmartScreen may warn that the app is unrecogn
 
 The **Record** tab is where a video starts.
 
-The tab is in sections: **Screen Capture** (what to record and how fast), then **Peripherals** (microphones and webcams, side by side), then the rest.
+The tab is in sections: **Screen Capture** (what to record and how fast) and **Recording** (computer audio, what happens when you press Record and when you stop, instant replay, where it saves) on the left, and **Peripherals** (microphones and webcams, side by side) on the right. In a narrow window Peripherals moves under the rest. The window never opens bigger than the screen it is on, so all of this fits a 1920 × 1080 display.
 
 1. **Source**: a whole display, a region of it (drag a rectangle), a single window, or none (sound and webcam only). While the Record tab is open, a chosen region shows on its display with everything outside it dimmed (**Dim outside** turns that off), and a chosen window has a blue line round it (**Outline it** turns that off). Clicks go through both, they stay under CanAwesome's own window, and they never show in recordings or screenshots.
 2. **Frame rate**: 30, 60 or 120 fps. A warning appears when you ask for more than the display refreshes; 120 fps needs a 120 Hz display.
