@@ -5,6 +5,7 @@
 #include "AudioTrack.hpp"
 #include "Muxer.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <vector>
 
@@ -45,9 +46,27 @@ public:
         origin_ = originNs;
     }
 
+    // Tracks drop anything while the shared origin is negative (as before start()), so a pause parks it there
+    // and resume() puts it back, later by the length of the pause.
+    void pause(std::int64_t nowNs) override
+    {
+        if (finished_ || pausedAtNs_ >= 0 || origin_.load() < 0) return;
+        pausedAtNs_ = nowNs;
+        heldOrigin_ = origin_.exchange(-1);
+    }
+
+    void resume(std::int64_t nowNs) override
+    {
+        if (pausedAtNs_ < 0) return;
+        origin_ = heldOrigin_ + std::max<std::int64_t>(0, nowNs - pausedAtNs_);
+        pausedAtNs_ = -1;
+    }
+
     void finish(std::int64_t endNs) override
     {
         if (finished_) return;
+        // Paused: moving the origin on by the pause makes the audio padding end where the pause began.
+        resume(endNs);
         finished_ = true;
         for (auto& v : video_) v->finish();
         for (auto& a : audio_) finishAudioTrack(*a, endNs);
@@ -59,6 +78,8 @@ public:
 private:
     std::shared_ptr<Muxer> muxer_;
     Origin origin_{-1};
+    std::int64_t pausedAtNs_ = -1; // capture clock; -1 when not paused
+    std::int64_t heldOrigin_ = -1; // the origin during a pause
     std::vector<std::unique_ptr<VideoEncoder>> video_;
     std::vector<std::unique_ptr<AudioTrackEncoder>> audio_;
     bool finished_ = false;

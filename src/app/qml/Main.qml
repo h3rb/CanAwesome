@@ -967,6 +967,15 @@ ApplicationWindow {
                             ToolTip.visible: hovered
                             ToolTip.text: qsTr("Start without the picture that shows while CanAwesome loads. Takes effect the next time CanAwesome starts")
                         }
+                        Label { text: qsTr("Control deck"); font.bold: true; Layout.topMargin: 8 }
+                        CheckBox {
+                            objectName: "deckTwoLines"
+                            text: qsTr("Always on two lines")
+                            checked: Ui.deckTwoLines
+                            onToggled: Ui.setDeckTwoLines(checked)
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Put the source buttons on a line of their own under the clock and the controls, for a narrower deck. Without this, the deck goes to two lines only when one would not fit across the screen")
+                        }
                     }
                 }
             }

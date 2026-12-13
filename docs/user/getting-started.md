@@ -17,12 +17,22 @@ Until releases are signed, Windows SmartScreen may warn that the app is unrecogn
 
 The **Record** tab is where a video starts.
 
-1. **Screen**: a whole display, a region of it (drag a rectangle), a single window, or none (sound and webcam only). While the Record tab is open, a chosen region shows on its display with everything outside it dimmed (**Dim outside** turns that off), and a chosen window has a blue line round it (**Outline it** turns that off). Clicks go through both, they stay under CanAwesome's own window, and they never show in recordings or screenshots.
+The tab is in sections: **Screen Capture** (what to record and how fast), then **Peripherals** (microphones and webcams, side by side), then the rest.
+
+1. **Source**: a whole display, a region of it (drag a rectangle), a single window, or none (sound and webcam only). While the Record tab is open, a chosen region shows on its display with everything outside it dimmed (**Dim outside** turns that off), and a chosen window has a blue line round it (**Outline it** turns that off). Clicks go through both, they stay under CanAwesome's own window, and they never show in recordings or screenshots.
 2. **Frame rate**: 30, 60 or 120 fps. A warning appears when you ask for more than the display refreshes; 120 fps needs a 120 Hz display.
-3. **Microphones**: tick any number. Each one is recorded on its own track, so you can fix or mute one later.
-4. **Computer audio** records what the speakers play, on its own track. **Webcams** lists every camera plugged in; tick one or more to record them with the screen, in the same file. When the recording goes on the timeline (or you add it with Add media…), each camera is copied into a file of its own beside it ("<name> webcam.mkv", then "<name> webcam 2.mkv"), and placed on a video track of its own above the screen, in the bottom right corner, the next one to its left. Move, resize or reshape them like any clip. Several webcams on one USB port or hub may not have the bandwidth to run together: one that cannot start is left out, the message under the Record button says which and why, and the rest still record. Plugging it into another USB port usually fixes it.
+3. **Microphones** (under Peripherals, on the left): tick any number. Each one is recorded on its own track, so you can fix or mute one later.
+4. **Computer audio** records what the speakers play, on its own track. **Webcams** (under Peripherals, beside the microphones) lists every camera plugged in; tick one or more to record them with the screen, in the same file. When the recording goes on the timeline (or you add it with Add media…), each camera is copied into a file of its own beside it ("<name> webcam.mkv", then "<name> webcam 2.mkv"), and placed on a video track of its own above the screen, in the bottom right corner, the next one to its left. Move, resize or reshape them like any clip. Several webcams on one USB port or hub may not have the bandwidth to run together: one that cannot start is left out, the message under the Record button says which and why, and the rest still record. Plugging it into another USB port usually fixes it.
 5. **Save to** and the format: `mkv` keeps each microphone's name on its track, `mp4` plays in more apps. Both survive a crash mid-recording.
-6. Press **Record**. By default it counts down 3, 2, 1 first; it can also minimize the window until you stop.
+6. Press **Record**. By default it counts down 3, 2, 1 first. **When I press Record** also offers two choices, of which you pick one or neither (click the one picked to turn it off): **Reduce this to a control deck until I stop**, or **Minimize this until I stop**.
+
+While recording, **Pause** holds the recording still and **Go on** carries on; the file plays straight through the pause.
+
+### The control deck
+
+With **Reduce this to a control deck until I stop**, the window goes away (from the taskbar too) and a small bar you can drag anywhere takes its place until you stop; then the window comes back. It stays on top, and out of the recording. It has a button for each source being recorded: the screen (named by the display, window or region), each microphone, computer audio and each webcam. Click one to switch it off: from then on it records silence, or black for the screen and webcams, so every track keeps time. Click it again to switch it on. Next come **Pause** (then **Record** to carry on) and **Stop and edit**, which stops and opens the recording on the Preview tab. The last button brings the full window back. On a screen too narrow for one line, the source buttons move to a second line; **Preferences › Control deck › Always on two lines** keeps it that way on any screen.
+
+In instant replay the deck has a clapperboard instead, which saves the last stretch, with how long ago the last save was and what saved it. Beside it, **Click**, **Ctrl+Shift+F9** and **Agent** show what can save a replay; the one that saved the last is lit, and Ctrl+Shift+F9 is greyed out when another app holds it. Nothing saves a replay by itself yet. **Stop** ends the replay.
 
 **Ctrl+Shift+R** starts and stops recording from any app. The notification-area icon turns red while recording, and its menu can stop it too. When you stop, the recording is added to the end of the timeline (you can turn that off).
 
@@ -34,7 +44,7 @@ To catch a moment you didn't know was coming, such as a bug or a great play, tic
 
 A replay starts on the last keyframe before the stretch, so it can run up to a second or two longer than you picked. Webcam, microphones and computer audio are kept too; cursor data for auto-zoom is not.
 
-The choices on this tab are remembered for next time. If you plug in a microphone or camera, press **Refresh devices**.
+The choices on this tab are remembered for next time. If you plug in a microphone or camera, press **Refresh**, at the right end of the Peripherals heading.
 
 If the app or the computer stops while recording, the next start offers to repair the file. It keeps everything up to the last second or so.
 

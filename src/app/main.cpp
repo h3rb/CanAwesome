@@ -29,7 +29,9 @@
 #include <QPixmap>
 #include <QSettings>
 #include <QSplashScreen>
+#include <functional>
 #include <memory>
+#include <vector>
 #include <QApplication>
 #include <QGuiApplication>
 #include <QIcon>
@@ -129,8 +131,13 @@ int main(int argc, char* argv[])
                                                            "save the project to <file>, open it again and print each step (with "
                                                            "--grab, the window is saved after the edits)."),
                                             QStringLiteral("file"));
+    const QCommandLineOption deckTestOption(QStringLiteral("deck-test"),
+                                            QStringLiteral("Smoke test: record the main display, the default microphone and computer "
+                                                           "audio with the control deck showing; switch sources off, pause, then run an "
+                                                           "instant replay and save one, saving the deck to <folder> at each step, and exit."),
+                                            QStringLiteral("folder"));
     parser.addOptions({hwOption, benchOption, reportOption, sizeOption, calloutsOption, grabOption, atOption, recordOption,
-                       regionTestOption, hotkeyTestOption, countdownTestOption, editTestOption});
+                       regionTestOption, hotkeyTestOption, countdownTestOption, editTestOption, deckTestOption});
     const QCommandLineOption agentOption(QStringLiteral("agent"),
                                          QStringLiteral("Turn on the agent socket for this run (JSON-RPC on the local socket "
                                                         "canawesome-agent; see canawesome-cli call)."));
@@ -599,6 +606,104 @@ int main(int argc, char* argv[])
                 std::printf("stop returned while saving: %s\n", rec->saving() ? "yes" : "no");
             });
         });
+    } else if (parser.isSet(deckTestOption) && !engine.rootObjects().isEmpty()) {
+        QObject* root = engine.rootObjects().constFirst();
+        auto* rec = root->findChild<canawesome::app::RecorderController*>(QStringLiteral("recorder"));
+        auto* project = root->findChild<canawesome::app::ProjectController*>(QStringLiteral("project"));
+        auto* deck = root->findChild<QQuickWindow*>(QStringLiteral("controlDeck"));
+        auto* page = root->findChild<QObject*>(QStringLiteral("recorderPage"));
+        auto* main = qobject_cast<QWindow*>(root);
+        if (rec == nullptr || project == nullptr || deck == nullptr || page == nullptr || main == nullptr) return 1;
+        const QDir folder(parser.value(deckTestOption));
+        QDir().mkpath(folder.absolutePath());
+        // Each step runs `wait` ms after the one before it; a step returning false ends the test as failed.
+        struct Step {
+            int wait;
+            std::function<bool()> run;
+        };
+        auto say = [](const char* what, bool ok) {
+            std::printf("%s: %s\n", what, ok ? "ok" : "FAILED");
+            std::fflush(stdout);
+            return ok;
+        };
+        auto grab = [deck, folder, say](const char* name) {
+            return say(name, deck->isVisible() && deck->grabWindow().save(folder.filePath(QString::fromLatin1(name))));
+        };
+        // The recording as Record starts it with the deck picked: the deck takes the window's place.
+        auto startOnPage = [rec, page]() {
+            QVariantMap config{{QStringLiteral("target"), QStringLiteral("display")}, {QStringLiteral("fps"), 30},
+                               {QStringLiteral("systemAudio"), true}, {QStringLiteral("format"), QStringLiteral("mkv")}};
+            QVariantList mics;
+            for (const QVariant& m : rec->microphones())
+                if (m.toMap().value(QStringLiteral("isDefault")).toBool()) mics << m.toMap().value(QStringLiteral("id"));
+            config.insert(QStringLiteral("microphones"), mics);
+            page->setProperty("whileRecording", QStringLiteral("deck"));
+            QMetaObject::invokeMethod(page, "begin", Q_ARG(QVariant, config));
+            return rec->recording();
+        };
+        auto start = [rec, project, deck](double replay) {
+            QVariantList mics;
+            for (const QVariant& m : rec->microphones())
+                if (m.toMap().value(QStringLiteral("isDefault")).toBool()) mics << m.toMap().value(QStringLiteral("id"));
+            int display = 0;
+            for (const QVariant& d : rec->displays())
+                if (d.toMap().value(QStringLiteral("label")).toString().contains(QStringLiteral(", main")))
+                    display = d.toMap().value(QStringLiteral("index")).toInt();
+            const bool ok = project->run(QStringLiteral("record.start"), {{QStringLiteral("target"), QStringLiteral("display")},
+                                                                          {QStringLiteral("display"), display},
+                                                                          {QStringLiteral("fps"), 30},
+                                                                          {QStringLiteral("microphones"), mics},
+                                                                          {QStringLiteral("systemAudio"), true},
+                                                                          {QStringLiteral("replay"), replay}})
+                                .isValid();
+            deck->setProperty("screenLabel", QStringLiteral("Display %1").arg(display + 1));
+            deck->setVisible(ok);
+            return ok;
+        };
+        auto stopped = [rec] { return !rec->recording() && !rec->saving(); };
+        auto steps = std::make_shared<std::vector<Step>>(std::vector<Step>{
+            {1000, [startOnPage, say] { return say("Record with the deck picked", startOnPage()); }},
+            {1500, [grab, main, say] { return say("the deck replaces the window", !main->isVisible()) && grab("deck-recording.png"); }},
+            {100, [project, say] {
+                 return say("record.track screen off", project->run(QStringLiteral("record.track"), {{QStringLiteral("index"), 0}, {QStringLiteral("on"), false}}).isValid());
+             }},
+            {100, [project, say] {
+                 return say("record.track microphone off", project->run(QStringLiteral("record.track"), {{QStringLiteral("index"), 1}, {QStringLiteral("on"), false}}).isValid());
+             }},
+            {600, [grab] { return grab("deck-sources-off.png"); }},
+            {100, [project, say] { return say("record.pause", project->run(QStringLiteral("record.pause")).isValid()); }},
+            {600, [grab] { return grab("deck-paused.png"); }},
+            {100, [deck] { return deck->setProperty("roomAcross", 420.0); }},
+            {600, [grab, deck, say] { return say("two lines on a narrow screen", deck->property("twoLines").toBool()) && grab("deck-two-lines.png"); }},
+            {100, [deck] { return deck->setProperty("roomAcross", QGuiApplication::primaryScreen()->availableGeometry().width()); }},
+            {300, [deck, say] { return say("one line again on a wide screen", !deck->property("twoLines").toBool()); }},
+            {100, [page, say] { return say("Stop and edit", QMetaObject::invokeMethod(page, "stopAndEdit")); }},
+            {3000, [stopped, main, deck, project, say] {
+                 return say("closed", stopped()) && say("the window is back and the deck gone", main->isVisible() && !deck->isVisible())
+                        && say("the recording is on the timeline to edit", !project->clips().isEmpty());
+             }},
+            {500, [start, say] { return say("record.start replay", start(15)); }},
+            {800, [grab] { return grab("deck-replay.png"); }},
+            {2500, [project, say] { return say("record.save-replay", project->run(QStringLiteral("record.save-replay")).isValid()); }},
+            {3000, [grab, rec, say] { return say("replay saved by command", rec->replaysSaved() == 1 && rec->lastReplayTrigger() == QStringLiteral("command")) && grab("deck-replay-saved.png"); }},
+            {100, [project, say] { return say("record.stop replay", project->run(QStringLiteral("record.stop")).isValid()); }},
+            {2500, [stopped, say] { return say("replay closed", stopped()); }},
+        });
+        auto next = std::make_shared<std::function<void(std::size_t)>>();
+        *next = [steps, next, root](std::size_t i) {
+            if (i >= steps->size()) {
+                QCoreApplication::exit(0);
+                return;
+            }
+            QTimer::singleShot((*steps)[i].wait, root, [steps, next, i] {
+                if (!(*steps)[i].run()) {
+                    QCoreApplication::exit(1);
+                    return;
+                }
+                (*next)(i + 1);
+            });
+        };
+        (*next)(0);
     } else if (parser.isSet(grabOption) && preview != nullptr) {
         const QString file = parser.value(grabOption);
         const double at = parser.value(atOption).toDouble();

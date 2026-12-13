@@ -65,6 +65,11 @@ public:
     // Writes the file header. originNs (capture clock) is time zero for every track; anything captured
     // earlier is dropped.
     virtual void start(std::int64_t originNs) = 0;
+    // Holds every track still from nowNs: whatever is captured until resume() is dropped, audio tracks stop
+    // filling quiet gaps, and on resume() time zero moves on by the pause so the file plays straight through
+    // it. Pausing twice, or resuming when not paused, does nothing. finish() while paused ends at the pause.
+    virtual void pause(std::int64_t nowNs) = 0;
+    virtual void resume(std::int64_t nowNs) = 0;
     // Drains every encoder, pads audio tracks to endNs and closes the file.
     virtual void finish(std::int64_t endNs) = 0;
     // Replay recordings (RecordingOptions::replaySeconds): writes the last replaySeconds to `path`, from the

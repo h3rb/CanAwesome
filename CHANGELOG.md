@@ -9,12 +9,15 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 - Regions can be anywhere on the desktop: drag on any display, across two or more, or larger than one. Each display records its own part, so nothing outside the main display comes out black.
 - A click in the region picker, without a drag, takes the whole display under the pointer.
 - Record several webcams at once: the Record tab lists every webcam with a tick box, and each one goes on a track of its own in the file and on the timeline, side by side along the bottom of the picture. A webcam that cannot start (another app has it, or its USB port has no bandwidth left) is left out with a note saying why, and the rest still record; one that stops mid-recording is named too, and the recording goes on. `canawesome-cli capture --webcam` can be given more than once.
+- The control deck: pick "Reduce this to a control deck until I stop" on the Record tab and the window gives way to a small one you can drag anywhere, kept out of the recording. It has a button for each source (the screen, named by what it records, each microphone, computer audio and each webcam): one click switches it off, and it records silence or black so every track keeps time, and another switches it on again. Recording, it has Pause and Stop and edit, which opens the recording on the Preview tab. In instant replay it has a clapperboard that saves the last stretch, says how long ago the last save was and what saved it, and shows what can save one (a click, Ctrl+Shift+F9, an agent).
+- Pause a recording, from the Record tab or the control deck: the file plays straight through the pause, and markers and the cursor track leave it out. Agents and scripts get `record.pause`, `record.resume` and `record.track` (switch a source off or on).
 - `canawesome-cli capture --area x,y,w,h` records a part of the desktop in desktop pixels, across displays if need be; `--list` marks displays that are connected but show nothing.
 
 ### Changed
 
 - The region picker covers every active display at once, labels each one, and shows its hint on the display chosen in the Display box. After a pick, the Display box moves to the display holding most of the region.
 - The Display box lists only displays that show something: one still connected but switched off, in standby or mid-unplug is left out.
+- The Record tab is in sections: Screen Capture at the top, then Peripherals, with microphones and webcams side by side and one Refresh button for both at the right end of its heading. "Minimize this window until I stop" is now one of two choices, with the control deck; pick either, or click the one picked to have neither.
 
 ### Fixed
 
