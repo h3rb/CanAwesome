@@ -14,6 +14,7 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 - `canawesome-cli capture --area x,y,w,h` records a part of the desktop in desktop pixels, across displays if need be; `--list` marks displays that are connected but show nothing.
 
 ### Changed
+- The Record tab puts Screen Capture and Recording on the left and Peripherals on the right, so it fits a 1920 × 1080 screen with less empty space; the main window never opens bigger than its screen.
 
 - The region picker covers every active display at once, labels each one, and shows its hint on the display chosen in the Display box. After a pick, the Display box moves to the display holding most of the region.
 - The Display box lists only displays that show something: one still connected but switched off, in standby or mid-unplug is left out.

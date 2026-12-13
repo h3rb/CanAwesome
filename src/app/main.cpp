@@ -29,6 +29,7 @@
 #include <QPixmap>
 #include <QSettings>
 #include <QSplashScreen>
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -291,15 +292,25 @@ int main(int argc, char* argv[])
         }
         engine.rootContext()->setContextProperty(QStringLiteral("notices"), notices);
     }
-    const QRect savedPlace = rememberWindow ? canawesome::app::savedWindowGeometry() : QRect();
+    QRect savedPlace = rememberWindow ? canawesome::app::savedWindowGeometry() : QRect();
+    // Never bigger than the screen it opens on (1920 x 1080 at 150 % gives 1280 x 720 to lay out in), so the
+    // title bar and the Record button are always in reach; --size is left as asked, for tests.
+    const QScreen* opensOn = savedPlace.isValid() ? QGuiApplication::screenAt(savedPlace.center()) : nullptr;
+    if (opensOn == nullptr) opensOn = QGuiApplication::primaryScreen();
+    const QRect room = opensOn != nullptr ? opensOn->availableGeometry() : QRect(0, 0, 1280, 800);
+    const int frame = 40; // the title bar and borders, which the window's own size leaves out
     QVariantMap initial{
         {QStringLiteral("initialFiles"), parser.positionalArguments()},
         {QStringLiteral("hardware"), parser.value(hwOption)},
         {QStringLiteral("agentSocket"), parser.isSet(agentOption)},
-        {QStringLiteral("width"), size.value(0).toInt() > 0 ? size.value(0).toInt() : 1280},
-        {QStringLiteral("height"), size.value(1).toInt() > 0 ? size.value(1).toInt() : 800},
+        {QStringLiteral("width"), size.value(0).toInt() > 0 ? size.value(0).toInt() : (std::min)(1280, room.width() - 16)},
+        {QStringLiteral("height"), size.value(1).toInt() > 0 ? size.value(1).toInt() : (std::min)(800, room.height() - frame)},
     };
     if (savedPlace.isValid()) {
+        savedPlace.setWidth((std::min)(savedPlace.width(), room.width()));
+        savedPlace.setHeight((std::min)(savedPlace.height(), room.height() - frame));
+        savedPlace.moveLeft(std::clamp(savedPlace.x(), room.left(), room.right() - savedPlace.width() + 1));
+        savedPlace.moveTop(std::clamp(savedPlace.y(), room.top(), room.bottom() - savedPlace.height() + 1));
         initial.insert(QStringLiteral("x"), savedPlace.x());
         initial.insert(QStringLiteral("y"), savedPlace.y());
         initial.insert(QStringLiteral("width"), savedPlace.width());
