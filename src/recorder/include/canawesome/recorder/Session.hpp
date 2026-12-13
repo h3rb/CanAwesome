@@ -18,10 +18,18 @@
 
 namespace canawesome::recorder {
 
+// One webcam to record, on a video track of its own.
+struct WebcamOptions {
+    std::string id;                   // from capture::listCameras()
+    int width = 1920;                 // wanted size and rate: the closest mode the camera offers is used
+    int height = 1080;
+    double fps = 30;
+};
+
 struct SessionOptions {
     std::string path;                 // output file; .mkv recommended (crash-safe, keeps track names).
                                       // Empty: measure only, no file and no encoders (no audio then)
-    bool screen = true;               // false: audio and webcam only
+    bool screen = true;               // false: audio and webcams only
     capture::TargetKind target = capture::TargetKind::Display;
     int display = 0;
     std::uintptr_t window = 0;
@@ -33,10 +41,10 @@ struct SessionOptions {
     std::vector<std::string> mics;    // audio device ids, one track each
     bool systemAudio = false;
     std::string systemDevice = "default-system";
-    std::string webcam;               // camera id from capture::listCameras(); empty = none
-    int webcamWidth = 1920;
-    int webcamHeight = 1080;
-    double webcamFps = 30;
+    // Any number of webcams, each on its own track in this order. One that cannot be opened (in use by
+    // another app, no USB bandwidth left, unplugged) is left out and named in SessionStatus::warnings; the
+    // recording goes on with the rest. start() throws only when that leaves nothing to record.
+    std::vector<WebcamOptions> webcams;
     bool recordInput = true;          // cursor and clicks to <path>.input.jsonl, for auto-zoom later
     // > 0: replay mode. Nothing is written to `path` (it only names the format) and no cursor file is kept;
     // the last replaySeconds stay in memory and saveReplay() writes them to a file of their own.
@@ -57,6 +65,8 @@ struct SessionOptions {
     double sourceHz = 0;              // the screen source's rate for pacing; 0 = the display's refresh
     // Where screen frames come from; empty = capture::createScreenCapture(). For synthetic test sources.
     std::function<std::unique_ptr<capture::ScreenCapture>()> screenSource;
+    // Where webcams come from; empty = capture::createCameraCapture(). For fake cameras in tests.
+    std::function<std::unique_ptr<capture::CameraCapture>()> cameraSource;
 
     // Observers, called on capture threads; keep them short. For measurements and logs.
     std::function<void(std::int64_t timestampNs, bool kept)> onScreenFrame; // every delivered frame; kept = paced in
@@ -70,14 +80,18 @@ struct SessionReport {
     capture::FrameStats::Summary screen;
     media::EncoderStats screenEncoder;
     double submitMsAverage = 0;       // time the screen encoder took to accept a frame
-    std::string cameraName;
-    capture::CameraMode cameraMode;
-    capture::CameraStats camera;
-    std::uint64_t cameraFrames = 0;
-    std::uint64_t cameraDropped = 0;
-    std::int64_t cameraFirstNs = -1;
-    std::int64_t cameraLastNs = -1;
-    media::EncoderStats cameraEncoder;
+    struct Camera {
+        std::string name;             // the track's title
+        capture::CameraMode mode;
+        capture::CameraStats stats;
+        std::uint64_t frames = 0;
+        std::uint64_t dropped = 0;
+        std::int64_t firstNs = -1;
+        std::int64_t lastNs = -1;
+        media::EncoderStats encoder;
+    };
+    std::vector<Camera> cameras;      // the webcams that recorded, in track order
+    std::vector<std::string> warnings; // webcams left out or stopped early, and why
     std::vector<media::AudioTrackStats> audio;
     std::int64_t originNs = 0;
     std::int64_t endNs = 0;
@@ -89,6 +103,7 @@ struct TrackStatus {
     std::uint64_t frames = 0;   // video frames encoded, or audio packets
     std::uint64_t dropped = 0;  // video frames the encoder refused because it was behind
     double peakDb = -120;       // audio: loudest sample so far
+    std::string problem;        // webcam: why it stopped sending pictures mid-recording (the rest goes on)
 };
 
 struct SessionStatus {
@@ -96,10 +111,12 @@ struct SessionStatus {
     double seconds = 0;
     std::vector<TrackStatus> tracks;
     std::string error; // the recording stopped by itself, and why
+    // Webcams left out at the start or stopped since, and why; the recording goes on without them.
+    std::vector<std::string> warnings;
 };
 
 // One recording: the screen (display, window or region), any number of microphones and system audio,
-// and a webcam, in one crash-safe file, all timed from one origin. The same pipeline as
+// and any number of webcams, in one crash-safe file, all timed from one origin. The same pipeline as
 // `canawesome-cli capture`, without its measurements. While it runs, <path>.recording marks the file as
 // unfinished; a marker left behind means the app stopped mid-recording (see findUnfinished).
 class Session {

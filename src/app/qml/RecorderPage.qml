@@ -80,6 +80,23 @@ Pane {
         return ids
     }
 
+    function selectedCameras() {
+        const ids = []
+        for (let i = 0; i < cameraRepeater.count; ++i) {
+            const box = cameraRepeater.itemAt(i)
+            if (box.checked) ids.push(box.deviceId)
+        }
+        return ids
+    }
+
+    // Whether a webcam was ticked last time: by id; before several could be picked, the one chosen was kept by name.
+    function cameraWasChosen(camera) {
+        if (saved.cameras !== "") {
+            try { return JSON.parse(saved.cameras).indexOf(camera.id) >= 0 } catch (e) { return false }
+        }
+        return saved.camera !== "" && camera.label === saved.camera
+    }
+
     // Before-recording preferences, kept between runs.
     Settings {
         id: saved
@@ -95,7 +112,8 @@ Pane {
         property string source: "display"
         // Microphone ids, comma-separated; empty until the first recording, when the default microphone is used.
         property string microphones: ""
-        property string camera: ""
+        property string camera: ""   // the one webcam chosen, by name, before several could be (read once)
+        property string cameras: ""  // webcam ids as a JSON array; empty until the first recording
         property alias dimRegion: dimBox.checked
         property alias outlineWindow: outlineBox.checked
     }
@@ -105,12 +123,16 @@ Pane {
         return sourceRegion.checked ? "region" : sourceWindow.checked ? "window" : sourceNone.checked ? "none" : "display"
     }
 
-    // Remembers the choices that are not plain properties: the source, which microphones, which webcam.
+    // Remembers the choices that are not plain properties: the source, which microphones, which webcams.
     function remember() {
         saved.source = sourceKind()
         saved.microphones = selectedMics().join(",")
-        saved.camera = cameraBox.currentIndex > 0 ? cameraBox.currentText : ""
+        saved.cameras = JSON.stringify(selectedCameras())
     }
+
+    // How many webcams are ticked, for the bandwidth note.
+    property int selectedCameraCount: 0
+    function countCameras() { selectedCameraCount = selectedCameras().length }
 
     // The refresh rate of the display being recorded, or 0 when it is not a display.
     readonly property real displayHz: (sourceDisplay.checked || sourceRegion.checked) && displayBox.currentIndex >= 0
@@ -163,7 +185,7 @@ Pane {
             fps: parseInt(fpsBox.currentText),
             microphones: selectedMics(),
             systemAudio: systemAudio.checked,
-            camera: cameraBox.currentIndex > 0 ? rec.cameras[cameraBox.currentIndex - 1].id : "",
+            cameras: selectedCameras(),
             format: formatBox.currentText,
             replay: replayBox.checked ? replayLength.currentValue : 0
         }
@@ -387,16 +409,36 @@ Pane {
             Label { text: qsTr("Computer audio") }
             CheckBox { id: systemAudio; text: qsTr("Record what the speakers play, on its own track"); ToolTip.visible: hovered; ToolTip.text: qsTr("Record what plays through the speakers, such as a game or a call, on a track of its own") }
 
-            Label { text: qsTr("Webcam") }
-            ComboBox {
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("The webcam to record with the screen, in the same file; it goes on a track of its own when edited")
-                id: cameraBox
-                Layout.fillWidth: true
-                Layout.maximumWidth: 640
-                model: [qsTr("None")].concat(rec.cameras.map(c => c.label))
-                // The webcam chosen last time, while it is plugged in.
-                onModelChanged: currentIndex = Math.max(0, model.indexOf(saved.camera))
+            Label { text: qsTr("Webcams"); Layout.alignment: Qt.AlignTop }
+            ColumnLayout {
+                spacing: 0
+                Repeater {
+                    id: cameraRepeater
+                    model: rec.cameras
+                    CheckBox {
+                        required property var modelData
+                        property string deviceId: modelData.id
+                        objectName: "camera_" + index
+                        required property int index
+                        text: modelData.label
+                        enabled: !rec.recording
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Record this webcam with the screen, in the same file; each webcam goes on a track of its own when edited")
+                        // The ones chosen last time, while they are plugged in.
+                        checked: page.cameraWasChosen(modelData)
+                        onCheckedChanged: page.countCameras()
+                        Component.onCompleted: Qt.callLater(page.countCameras)
+                        Component.onDestruction: Qt.callLater(page.countCameras)
+                    }
+                }
+                Label { visible: rec.cameras.length === 0; text: qsTr("No webcams found"); color: "#8a8a90" }
+                Label {
+                    visible: page.selectedCameraCount > 1
+                    Layout.maximumWidth: 640
+                    wrapMode: Text.Wrap
+                    text: qsTr("Several webcams on one USB port or hub may not have the bandwidth to run together. One that cannot start is left out, and the rest still record.")
+                    color: "#8a8a90"
+                }
             }
 
             Label { text: qsTr("When I press Record") }
@@ -569,8 +611,9 @@ Pane {
                 Label { text: modelData.title; Layout.preferredWidth: 320; elide: Text.ElideRight }
                 Label {
                     visible: modelData.kind === "screen" || modelData.kind === "webcam"
-                    text: qsTr("%1 frames, %2 dropped").arg(modelData.frames).arg(modelData.dropped)
-                    color: modelData.dropped > 0 ? "#ffb35c" : "#c8c8cc"
+                    text: modelData.problem ? qsTr("%1 frames, then stopped: %2").arg(modelData.frames).arg(modelData.problem)
+                                            : qsTr("%1 frames, %2 dropped").arg(modelData.frames).arg(modelData.dropped)
+                    color: modelData.problem || modelData.dropped > 0 ? "#ffb35c" : "#c8c8cc"
                 }
                 ProgressBar {
                     visible: modelData.kind === "mic" || modelData.kind === "system"

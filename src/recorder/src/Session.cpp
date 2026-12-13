@@ -15,6 +15,7 @@
 #include <dwmapi.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <ctime>
@@ -60,6 +61,29 @@ struct VideoCounter {
     std::atomic<std::int64_t> lastNs{-1};
 };
 
+struct Camera {
+    std::unique_ptr<cap::CameraCapture> capture;
+    std::string name; // the track's title, unique in the recording
+    cap::CameraMode mode;
+    med::VideoEncoder* encoder = nullptr;
+    VideoCounter count;
+};
+
+// "Logitech C920", then "Logitech C920 2" for a second camera of the same model.
+std::string uniqueName(const std::string& name, const std::vector<std::unique_ptr<Camera>>& taken)
+{
+    const auto used = [&](const std::string& n) {
+        for (const auto& c : taken)
+            if (c->name == n) return true;
+        return false;
+    };
+    if (!used(name)) return name;
+    for (int n = 2;; ++n) {
+        const std::string candidate = name + " " + std::to_string(n);
+        if (!used(candidate)) return candidate;
+    }
+}
+
 } // namespace
 
 struct Session::Impl {
@@ -72,15 +96,12 @@ struct Session::Impl {
     std::unique_ptr<cap::FrameStats> pacing;
     std::mutex pacingMutex;
     VideoCounter screenCount;
-    std::unique_ptr<cap::CameraCapture> camera;
-    std::string cameraName;
-    cap::CameraMode cameraMode;
-    med::VideoEncoder* cameraEncoder = nullptr;
+    std::vector<std::unique_ptr<Camera>> cameras; // pointers: the capture threads hold them
+    std::vector<std::string> warnings;            // webcams left out at the start
     double refreshHz = 0;
     double submitMsTotal = 0; // under pacingMutex
     std::uint64_t submitCount = 0;
     std::int64_t endNs = 0;
-    VideoCounter cameraCount;
     std::vector<std::unique_ptr<cap::AudioCapture>> audio;
     std::vector<med::AudioTrackEncoder*> tracks;
     std::vector<std::string> trackKinds;
@@ -93,7 +114,7 @@ struct Session::Impl {
     void stopAll()
     {
         if (screen) screen->stop();
-        if (camera) camera->stop();
+        for (auto& c : cameras) c->capture->stop();
         for (auto& a : audio) a->stop();
     }
 };
@@ -113,7 +134,7 @@ void Session::start(const SessionOptions& options)
     if (d_->running) throw std::logic_error("already recording");
     auto d = std::make_unique<Impl>();
     d->options = options;
-    if (!options.screen && options.webcam.empty() && options.mics.empty() && !options.systemAudio) {
+    if (!options.screen && options.webcams.empty() && options.mics.empty() && !options.systemAudio) {
         throw std::runtime_error("nothing to record");
     }
     const bool toFile = !options.path.empty();
@@ -198,28 +219,51 @@ void Session::start(const SessionOptions& options)
         if (d->recording) d->screenEncoder = &d->recording->addVideo(eo, d->screen->device());
     }
 
-    // Webcam.
-    if (!options.webcam.empty()) {
-        d->camera = cap::createCameraCapture();
-        if (!d->camera) throw std::runtime_error("webcams are not supported on this system yet");
-        for (const auto& c : cap::listCameras()) {
-            if (c.id == options.webcam) d->cameraName = c.name;
+    // Webcams, one track each. One that will not open is left out with a warning: two webcams on one USB
+    // port often cannot both stream, and a camera another app holds cannot be shared.
+    if (!options.webcams.empty()) {
+        const std::vector<cap::CameraInfo> known = options.cameraSource ? std::vector<cap::CameraInfo>{} : cap::listCameras();
+        std::vector<std::string> seen;
+        for (const WebcamOptions& w : options.webcams) {
+            if (std::find(seen.begin(), seen.end(), w.id) != seen.end()) continue; // the same camera twice
+            seen.push_back(w.id);
+            auto camera = std::make_unique<Camera>();
+            camera->capture = options.cameraSource ? options.cameraSource() : cap::createCameraCapture();
+            if (!camera->capture) throw std::runtime_error("webcams are not supported on this system yet");
+            std::string name = "Webcam";
+            for (const auto& c : known)
+                if (c.id == w.id && !c.name.empty()) name = c.name;
+            camera->name = uniqueName(name, d->cameras);
+            try {
+                cap::CameraOptions co;
+                co.id = w.id;
+                co.width = w.width;
+                co.height = w.height;
+                co.fps = w.fps;
+                camera->mode = camera->capture->open(co);
+                med::EncoderOptions eo;
+                eo.width = camera->mode.width;
+                eo.height = camera->mode.height;
+                eo.fps = static_cast<int>(std::lround(std::max(camera->mode.fps, 1.0)));
+                eo.codec = options.codec;
+                eo.encoder = options.encoder;
+                eo.title = camera->name;
+                // Adds the track last: an encoder that will not open (out of hardware sessions) adds none.
+                if (d->recording) camera->encoder = &d->recording->addVideo(eo, camera->capture->device());
+            } catch (const std::exception& e) {
+                camera->capture->stop();
+                const std::string why = e.what();
+                // The camera's message usually starts with its name already.
+                d->warnings.push_back(why.rfind(name, 0) == 0 ? why : camera->name + ": " + why);
+                continue;
+            }
+            d->cameras.push_back(std::move(camera));
         }
-        cap::CameraOptions co;
-        co.id = options.webcam;
-        co.width = options.webcamWidth;
-        co.height = options.webcamHeight;
-        co.fps = options.webcamFps;
-        const cap::CameraMode mode = d->camera->open(co);
-        d->cameraMode = mode;
-        med::EncoderOptions eo;
-        eo.width = mode.width;
-        eo.height = mode.height;
-        eo.fps = static_cast<int>(std::lround(std::max(mode.fps, 1.0)));
-        eo.codec = options.codec;
-        eo.encoder = options.encoder;
-        eo.title = d->cameraName.empty() ? std::string("Webcam") : d->cameraName;
-        if (d->recording) d->cameraEncoder = &d->recording->addVideo(eo, d->camera->device());
+        if (!options.screen && d->cameras.empty() && options.mics.empty() && !options.systemAudio) {
+            std::string all;
+            for (const auto& w : d->warnings) all += (all.empty() ? "" : "; ") + w;
+            throw std::runtime_error(d->warnings.size() == 1 ? all : "no webcam could be opened: " + all);
+        }
     }
 
     // Microphones and system audio, one track each.
@@ -260,14 +304,14 @@ void Session::start(const SessionOptions& options)
         }
         d->originNs = cap::monotonicNowNs();
         if (d->recording) d->recording->start(d->originNs);
-        if (d->camera) {
-            d->camera->start([raw](const cap::VideoFrame& f) {
+        for (auto& c : d->cameras) {
+            c->capture->start([raw, camera = c.get()](const cap::VideoFrame& f) {
                 if (f.timestampNs < raw->originNs) return;
                 std::int64_t none = -1;
-                raw->cameraCount.firstNs.compare_exchange_strong(none, f.timestampNs);
-                raw->cameraCount.lastNs = f.timestampNs;
-                if (raw->cameraEncoder == nullptr || raw->cameraEncoder->submit(f)) ++raw->cameraCount.frames;
-                else ++raw->cameraCount.dropped;
+                camera->count.firstNs.compare_exchange_strong(none, f.timestampNs);
+                camera->count.lastNs = f.timestampNs;
+                if (camera->encoder == nullptr || camera->encoder->submit(f)) ++camera->count.frames;
+                else ++camera->count.dropped;
             });
         }
         if (d->screen) {
@@ -325,8 +369,11 @@ SessionStatus Session::status() const
     if (d_->screen) {
         s.tracks.push_back({"Screen", "screen", d_->screenCount.frames.load(), d_->screenCount.dropped.load(), -120});
     }
-    if (d_->camera) {
-        s.tracks.push_back({d_->cameraName, "webcam", d_->cameraCount.frames.load(), d_->cameraCount.dropped.load(), -120});
+    s.warnings = d_->warnings;
+    for (const auto& c : d_->cameras) {
+        const std::string problem = c->capture->stats().error;
+        s.tracks.push_back({c->name, "webcam", c->count.frames.load(), c->count.dropped.load(), -120, problem});
+        if (!problem.empty()) s.warnings.push_back(c->name + " stopped: " + problem);
     }
     for (std::size_t i = 0; i < d_->tracks.size(); ++i) {
         const auto t = d_->tracks[i]->stats();
@@ -349,15 +396,19 @@ SessionReport Session::report() const
         r.submitMsAverage = d_->submitCount > 0 ? d_->submitMsTotal / static_cast<double>(d_->submitCount) : 0;
     }
     if (d_->screenEncoder) r.screenEncoder = d_->screenEncoder->stats();
-    if (d_->camera) {
-        r.cameraName = d_->cameraName;
-        r.cameraMode = d_->cameraMode;
-        r.camera = d_->camera->stats();
-        r.cameraFrames = d_->cameraCount.frames.load();
-        r.cameraDropped = d_->cameraCount.dropped.load();
-        r.cameraFirstNs = d_->cameraCount.firstNs.load();
-        r.cameraLastNs = d_->cameraCount.lastNs.load();
-        if (d_->cameraEncoder) r.cameraEncoder = d_->cameraEncoder->stats();
+    r.warnings = d_->warnings;
+    for (const auto& c : d_->cameras) {
+        SessionReport::Camera rc;
+        rc.name = c->name;
+        rc.mode = c->mode;
+        rc.stats = c->capture->stats();
+        rc.frames = c->count.frames.load();
+        rc.dropped = c->count.dropped.load();
+        rc.firstNs = c->count.firstNs.load();
+        rc.lastNs = c->count.lastNs.load();
+        if (c->encoder) rc.encoder = c->encoder->stats();
+        if (!rc.stats.error.empty()) r.warnings.push_back(c->name + " stopped: " + rc.stats.error);
+        r.cameras.push_back(std::move(rc));
     }
     for (const auto* t : d_->tracks) r.audio.push_back(t->stats());
     return r;

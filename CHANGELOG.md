@@ -8,6 +8,7 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 
 - Regions can be anywhere on the desktop: drag on any display, across two or more, or larger than one. Each display records its own part, so nothing outside the main display comes out black.
 - A click in the region picker, without a drag, takes the whole display under the pointer.
+- Record several webcams at once: the Record tab lists every webcam with a tick box, and each one goes on a track of its own in the file and on the timeline, side by side along the bottom of the picture. A webcam that cannot start (another app has it, or its USB port has no bandwidth left) is left out with a note saying why, and the rest still record; one that stops mid-recording is named too, and the recording goes on. `canawesome-cli capture --webcam` can be given more than once.
 - `canawesome-cli capture --area x,y,w,h` records a part of the desktop in desktop pixels, across displays if need be; `--list` marks displays that are connected but show nothing.
 
 ### Changed

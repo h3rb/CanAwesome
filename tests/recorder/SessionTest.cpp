@@ -1,14 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Entergalactic LC
 // SPDX-License-Identifier: GPL-3.0-or-later
 // recorder::Session without hardware: an injected screen source (SessionOptions::screenSource) feeding a
-// measure-only session (empty path), the setup canawesome-cli capture --synthetic uses without --out.
+// measure-only session (empty path), the setup canawesome-cli capture --synthetic uses without --out, and
+// fake webcams (SessionOptions::cameraSource) for several at once and the ones that will not start.
 #include "canawesome/recorder/Session.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <functional>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <thread>
+#include <vector>
 
 namespace cap = canawesome::capture;
 namespace rec = canawesome::recorder;
@@ -90,4 +95,173 @@ TEST_CASE("a measure-only session refuses audio", "[recorder]")
     o.mics = {"any"};
     rec::Session session;
     CHECK_THROWS(session.start(o));
+}
+
+namespace {
+
+// A webcam that sends `count` memory frames 33 ms apart, or refuses to open with `failure` (as a camera in
+// use by another app or short of USB bandwidth does), or stops early with `stopReason`.
+class FakeCamera : public cap::CameraCapture {
+public:
+    FakeCamera(int count, std::string failure, std::string stopReason = {})
+        : count_(count), failure_(std::move(failure)), stopReason_(std::move(stopReason))
+    {
+    }
+    ~FakeCamera() override { stop(); }
+    FakeCamera(const FakeCamera&) = delete;
+    FakeCamera& operator=(const FakeCamera&) = delete;
+
+    cap::CameraMode open(const cap::CameraOptions& options) override
+    {
+        if (!failure_.empty()) throw std::runtime_error(failure_);
+        id_ = options.id;
+        return {320, 240, 30, "NV12"};
+    }
+    [[nodiscard]] void* device() const override { return nullptr; }
+    void start(cap::FrameCallback onFrame) override
+    {
+        thread_ = std::thread([this, onFrame = std::move(onFrame)] {
+            const std::int64_t t0 = cap::monotonicNowNs() + 1'000'000;
+            for (int i = 0; i < count_; ++i) {
+                cap::VideoFrame f;
+                f.timestampNs = t0 + static_cast<std::int64_t>(i) * 33'000'000;
+                f.index = static_cast<std::uint64_t>(i);
+                f.width = 320;
+                f.height = 240;
+                f.kind = cap::NativeKind::Memory;
+                f.crop = {0, 0, 320, 240};
+                onFrame(f);
+            }
+        });
+    }
+    void stop() override
+    {
+        if (thread_.joinable()) thread_.join();
+    }
+    [[nodiscard]] cap::CameraStats stats() const override
+    {
+        cap::CameraStats s;
+        s.error = stopReason_;
+        return s;
+    }
+
+private:
+    int count_;
+    std::string failure_;
+    std::string stopReason_;
+    std::string id_;
+    std::thread thread_;
+};
+
+// Hands out the given cameras in order, one per webcam the session opens.
+std::function<std::unique_ptr<cap::CameraCapture>()> cameras(std::vector<std::function<std::unique_ptr<cap::CameraCapture>()>> makers)
+{
+    auto list = std::make_shared<std::vector<std::function<std::unique_ptr<cap::CameraCapture>()>>>(std::move(makers));
+    auto next = std::make_shared<std::size_t>(0);
+    return [list, next]() -> std::unique_ptr<cap::CameraCapture> { return (*list)[(*next)++](); };
+}
+
+rec::WebcamOptions webcam(const std::string& id)
+{
+    rec::WebcamOptions w;
+    w.id = id;
+    return w;
+}
+
+} // namespace
+
+TEST_CASE("a session records several webcams, each on its own track", "[recorder]")
+{
+    rec::SessionOptions o;
+    o.screen = false;
+    o.webcams = {webcam("a"), webcam("b"), webcam("c")};
+    o.cameraSource = cameras({[] { return std::make_unique<FakeCamera>(5, ""); }, [] { return std::make_unique<FakeCamera>(7, ""); },
+                              [] { return std::make_unique<FakeCamera>(9, ""); }});
+    rec::Session session;
+    session.start(o);
+    const rec::SessionStatus live = session.status();
+    session.stop();
+    const rec::SessionReport r = session.report();
+
+    REQUIRE(live.tracks.size() == 3);
+    for (const auto& t : live.tracks) CHECK(t.kind == "webcam");
+    CHECK(live.warnings.empty());
+    REQUIRE(r.cameras.size() == 3);
+    CHECK(r.cameras[0].frames == 5);
+    CHECK(r.cameras[1].frames == 7);
+    CHECK(r.cameras[2].frames == 9);
+    // Fake cameras are not listed, so all share the fallback name; the track titles stay apart.
+    CHECK(r.cameras[0].name == "Webcam");
+    CHECK(r.cameras[1].name == "Webcam 2");
+    CHECK(r.cameras[2].name == "Webcam 3");
+    CHECK(r.warnings.empty());
+}
+
+TEST_CASE("a webcam that cannot start is left out and the rest record", "[recorder]")
+{
+    rec::SessionOptions o;
+    o.screen = false;
+    o.webcams = {webcam("busy"), webcam("ok")};
+    o.cameraSource = cameras({[] { return std::make_unique<FakeCamera>(0, "Cam A: in use by another app"); },
+                              [] { return std::make_unique<FakeCamera>(4, ""); }});
+    rec::Session session;
+    session.start(o);
+    const rec::SessionStatus live = session.status();
+    session.stop();
+
+    REQUIRE(live.tracks.size() == 1);
+    REQUIRE(live.warnings.size() == 1);
+    CHECK(live.warnings[0] == "Webcam: Cam A: in use by another app");
+    CHECK(session.report().cameras.at(0).frames == 4);
+}
+
+TEST_CASE("the same webcam asked for twice records once", "[recorder]")
+{
+    rec::SessionOptions o;
+    o.screen = false;
+    o.webcams = {webcam("a"), webcam("a")};
+    o.cameraSource = cameras({[] { return std::make_unique<FakeCamera>(3, ""); }});
+    rec::Session session;
+    session.start(o);
+    session.stop();
+    CHECK(session.report().cameras.size() == 1);
+}
+
+TEST_CASE("a session with only webcams, none of which start, refuses to start and says why", "[recorder]")
+{
+    rec::SessionOptions o;
+    o.screen = false;
+    o.webcams = {webcam("a"), webcam("b")};
+    o.cameraSource = cameras({[] { return std::make_unique<FakeCamera>(0, "no bandwidth"); },
+                              [] { return std::make_unique<FakeCamera>(0, "in use"); }});
+    rec::Session session;
+    try {
+        session.start(o);
+        FAIL("start should have thrown");
+    } catch (const std::runtime_error& e) {
+        const std::string what = e.what();
+        CHECK(what.find("no bandwidth") != std::string::npos);
+        CHECK(what.find("in use") != std::string::npos);
+    }
+    CHECK_FALSE(session.status().recording);
+}
+
+TEST_CASE("a webcam that stops mid-recording is named without stopping the session", "[recorder]")
+{
+    rec::SessionOptions o;
+    o.screen = false;
+    o.webcams = {webcam("a"), webcam("b")};
+    o.cameraSource = cameras({[] { return std::make_unique<FakeCamera>(3, "", "unplugged"); },
+                              [] { return std::make_unique<FakeCamera>(3, ""); }});
+    rec::Session session;
+    session.start(o);
+    const rec::SessionStatus live = session.status();
+    CHECK(live.recording);
+    REQUIRE(live.tracks.size() == 2);
+    CHECK(live.tracks[0].problem == "unplugged");
+    CHECK(live.tracks[1].problem.empty());
+    REQUIRE(live.warnings.size() == 1);
+    CHECK(live.warnings[0] == "Webcam stopped: unplugged");
+    CHECK(live.error.empty());
+    session.stop();
 }

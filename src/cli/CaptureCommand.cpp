@@ -89,7 +89,7 @@ struct Args {
     std::string session = "portal"; // Linux
     bool dmabuf = false;            // Linux
     std::string convert = "auto";   // Linux
-    std::string webcam;             // camera name, id or "default"
+    std::vector<std::string> webcams; // camera names, ids or "default", one track each
     int webcamWidth = 1920;
     int webcamHeight = 1080;
     double webcamFps = 30;
@@ -157,7 +157,7 @@ std::optional<Args> parse(const std::vector<std::string>& argv)
         else if (k == "--json") a.json = next();
         else if (k == "--timestamps") a.timestamps = next();
         else if (k == "--mic") a.mics.push_back(next());
-        else if (k == "--webcam") a.webcam = next();
+        else if (k == "--webcam") a.webcams.push_back(next());
         else if (k == "--webcam-size") {
             const auto v = parseInts(next(), 'x', 2, "--webcam-size takes WxH");
             a.webcamWidth = v[0];
@@ -208,10 +208,11 @@ void printUsage()
         "  --system-audio         record what the default output device plays, on its own track\n"
         "  --system-device NAME   ...from another output device\n"
         "  --audio-codec C        flac (default, lossless), aac or opus\n"
-        "  --webcam NAME          record a camera on its own video track. NAME: default, an id, or\n"
-        "                         part of a name from --list\n"
-        "  --webcam-size WxH      wanted camera size (default 1920x1080); the closest mode is used\n"
-        "  --webcam-fps N         wanted camera rate (default 30)\n"
+        "  --webcam NAME          record a camera on its own video track (repeatable, one track each).\n"
+        "                         NAME: default, an id, or part of a name from --list. A camera that\n"
+        "                         cannot start (in use, no USB bandwidth) is left out with a warning\n"
+        "  --webcam-size WxH      wanted size of every camera (default 1920x1080); the closest mode is used\n"
+        "  --webcam-fps N         wanted rate of every camera (default 30)\n"
         "  --no-drift-correction  trust the sound cards' clocks (shows how far they drift)\n"
         "  --no-video             audio only: long drift runs without gigabytes of video\n"
         "  --audio-timestamps P   log every audio packet to P.N.txt (time, arrival, frames, device position)\n"
@@ -663,7 +664,6 @@ struct Measured {
     double cores = 0;
     std::map<std::string, double> gpuSelf, gpuSystem;
     bool hasEncoder = false;
-    bool hasCamera = false;
     bool hasCameraEncoder = false;
 };
 
@@ -710,21 +710,22 @@ int printResults(const Args& a, const rec::SessionReport& r, const Measured& m)
                   << " dropped (busy), " << es.coalesced << " skipped (same ms), " << (s.durationS > 0 ? static_cast<double>(es.bytes) * 8 / s.durationS / 1e6 : 0) << " Mbit/s, "
                   << "submit " << r.submitMsAverage << " ms/frame avg\n";
     }
-    if (m.hasCamera) {
-        const auto& cs = r.camera;
-        const auto& mode = r.cameraMode;
-        const double span = static_cast<double>(r.cameraLastNs - r.cameraFirstNs) / 1e9;
-        const auto frames = r.cameraFrames + r.cameraDropped;
-        std::cout << "webcam      " << r.cameraName << ": " << mode.width << "x" << mode.height << " "
+    for (const auto& c : r.cameras) {
+        const auto& cs = c.stats;
+        const auto& mode = c.mode;
+        const double span = static_cast<double>(c.lastNs - c.firstNs) / 1e9;
+        const auto frames = c.frames + c.dropped;
+        std::cout << "webcam      " << c.name << ": " << mode.width << "x" << mode.height << " "
                   << mode.format << " at " << mode.fps << " fps; " << frames << " frames, "
                   << (span > 0 && frames > 1 ? static_cast<double>(frames - 1) / span : 0) << " fps, first frame "
-                  << (r.cameraFirstNs >= 0 ? static_cast<double>(r.cameraFirstNs - r.originNs) / 1e6 : -1)
+                  << (c.firstNs >= 0 ? static_cast<double>(c.firstNs - r.originNs) / 1e6 : -1)
                   << " ms after start, clock " << cs.clock << " (" << cs.lagMs << " ms before arrival), gaps " << cs.gaps << ", read errors " << cs.readErrors;
         if (m.hasCameraEncoder) {
-            std::cout << "; encoder " << r.cameraEncoder.encoderName << " " << r.cameraEncoder.packets << " packets, " << r.cameraDropped << " dropped";
+            std::cout << "; encoder " << c.encoder.encoderName << " " << c.encoder.packets << " packets, " << c.dropped << " dropped";
         }
         std::cout << "\n";
     }
+    for (const auto& w : r.warnings) std::cout << "warning     " << w << "\n";
     for (const auto& t : audioStats) printAudio(t, frameMs);
     std::cout << "cpu         " << cpuPercent << "% of machine (" << cores << " cores)\n"
               << "gpu         self:" << gpuText.str() << "\n";
@@ -846,21 +847,25 @@ int runRecording(const Args& a, bool video)
         o.sourceHz = a.fps;
     }
 
-    if (!a.webcam.empty()) {
+    if (!a.webcams.empty()) {
         const auto cameras = cap::listCameras();
-        for (const auto& c : cameras) {
-            if (a.webcam == "default" || c.id == a.webcam || lower(c.name).find(lower(a.webcam)) != std::string::npos) {
-                o.webcam = c.id;
-                break;
+        for (const std::string& wanted : a.webcams) {
+            rec::WebcamOptions w;
+            for (const auto& c : cameras) {
+                if (wanted == "default" || c.id == wanted || lower(c.name).find(lower(wanted)) != std::string::npos) {
+                    w.id = c.id;
+                    break;
+                }
             }
+            if (w.id.empty()) {
+                std::cerr << (cameras.empty() ? std::string("no camera found") : "no camera matches " + wanted + " (see --list)") << "\n";
+                return 2;
+            }
+            w.width = a.webcamWidth;
+            w.height = a.webcamHeight;
+            w.fps = a.webcamFps;
+            o.webcams.push_back(w);
         }
-        if (o.webcam.empty()) {
-            std::cerr << (cameras.empty() ? std::string("no camera found") : "no camera matches " + a.webcam + " (see --list)") << "\n";
-            return 2;
-        }
-        o.webcamWidth = a.webcamWidth;
-        o.webcamHeight = a.webcamHeight;
-        o.webcamFps = a.webcamFps;
     }
 
     std::mutex deliveredMutex;
@@ -915,8 +920,7 @@ int runRecording(const Args& a, bool video)
     m.gpuSelf = gpu.averages(true);
     m.gpuSystem = gpu.averages(false);
     m.hasEncoder = video && !a.out.empty();
-    m.hasCamera = !o.webcam.empty();
-    m.hasCameraEncoder = m.hasCamera && !a.out.empty();
+    m.hasCameraEncoder = !a.out.empty();
     session.stop();
     pattern.reset();
 

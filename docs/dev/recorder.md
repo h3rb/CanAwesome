@@ -7,7 +7,7 @@ The app's Record tab: what a person uses to make a recording, and the code behin
 1. Pick the screen: a display, a region of a display, a window, or none (audio and webcam only), and the frame rate (30, 60 or 120). For a region, "Choose region…" covers the display; drag a rectangle (Esc or a right click cancels). Recording with no region chosen opens the picker first and starts once you let go.
 2. Tick the microphones to record. Each goes on its own track, named after the device. The default microphone starts ticked.
 3. Choose whether Record counts down 3, 2, 1 on the screen being recorded (on by default; the count closes before the first frame) and whether the window minimizes until you stop (it comes back once the file is saved). Both are remembered.
-4. Optionally record what the speakers play (its own track) and a webcam (its own video track).
+4. Optionally record what the speakers play (its own track) and any number of webcams (a video track each). A webcam that cannot start is left out, and the message under the tracks says why.
 5. Record (or Ctrl+Shift+R, which works from any application on Windows), then Stop. The window stays responsive while the file is closed ("Saving…"). Files go to `Videos/CanAwesome` by default, named `Recording <date> <time>.mkv`; the folder is remembered. MKV keeps track names and survives crashes best; MP4 is offered for players that need it.
 6. "Open in preview" loads the recording in the Preview tab.
 
@@ -19,7 +19,7 @@ While recording, each track shows frames written and dropped, or how loud it has
 
 | Path | What |
 |---|---|
-| `src/recorder/` | `recorder::Session`: one recording (screen, webcam, microphones, system audio, cursor data) on `capture` and `media`. `findUnfinished()`, `recoverUnfinished()`. Qt-free |
+| `src/recorder/` | `recorder::Session`: one recording (screen, webcams, microphones, system audio, cursor data) on `capture` and `media`. `findUnfinished()`, `recoverUnfinished()`. Qt-free |
 | `src/app/RecorderController.*` | The Record tab's model: device lists, start/stop, live track status, unfinished recordings |
 | `src/app/qml/RecorderPage.qml` | The Record tab |
 | `src/app/GlobalShortcut.*` | QML `GlobalShortcut`: a shortcut that fires while other applications have focus (Windows `RegisterHotKey`; Linux the desktop's GlobalShortcuts portal through `PortalShortcuts.*`; elsewhere, or without the portal, `registered` is false and the window `Shortcut` takes over) |
