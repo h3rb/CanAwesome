@@ -351,7 +351,14 @@ void startStripTest(QQuickWindow* window, const QString& grabFile)
         QObject* about = rootObject->findChild<QObject*>(QStringLiteral("aboutDialog"));
         if (about == nullptr) return;
         QMetaObject::invokeMethod(about, "open");
-        QMetaObject::invokeMethod(about, "select", Q_ARG(QVariant, 3)); // LGPL-3.0
+        QMetaObject::invokeMethod(about, "select", Q_ARG(QVariant, 0)); // Product
+    });
+    steps->push_back([=] {
+        QObject* about = rootObject->findChild<QObject*>(QStringLiteral("aboutDialog"));
+        QObject* splash = rootObject->findChild<QObject*>(QStringLiteral("aboutSplash"));
+        check("About's Product shows the splash picture",
+              splash != nullptr && splash->property("visible").toBool() && splash->property("status").toInt() == 1); // Image.Ready
+        if (about != nullptr) QMetaObject::invokeMethod(about, "select", Q_ARG(QVariant, 4)); // LGPL-3.0
     });
     steps->push_back([=] {
         QObject* about = rootObject->findChild<QObject*>(QStringLiteral("aboutDialog"));

@@ -13,11 +13,13 @@ Dialog {
     modal: true
     standardButtons: Dialog.Close
     width: Math.min(820, parent !== null ? parent.width - 80 : 820)
-    height: Math.min(860, parent !== null ? parent.height - 80 : 860)
+    height: Math.min(640, parent !== null ? parent.height - 80 : 640)
     anchors.centerIn: parent
     Overlay.modal: Rectangle { color: "#99000000" }
 
+    // Product shows the splash picture; the rest are texts.
     readonly property var documents: [
+        { title: qsTr("Product"), product: true },
         { title: qsTr("Notice"), file: "NOTICE.md", markdown: true },
         { title: qsTr("Third-party"), file: "THIRD_PARTY_NOTICES.md", markdown: true },
         { title: qsTr("GPL-3.0 (CanAwesome)"), file: "LICENSE", markdown: false },
@@ -32,6 +34,10 @@ Dialog {
 
     function show(index) {
         const doc = documents[index]
+        if (doc.product === true) {
+            about.shownText = ""
+            return
+        }
         const text = notices[doc.file]
         about.shownText = text !== undefined ? text : qsTr("(missing from this build: %1)").arg(doc.file)
     }
@@ -45,17 +51,6 @@ Dialog {
     ColumnLayout {
         anchors.fill: parent
         spacing: 10
-
-        // The splash picture, as shown while CanAwesome starts.
-        Image {
-            objectName: "aboutSplash"
-            Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(width * sourceSize.height / Math.max(1, sourceSize.width), about.availableHeight * 0.45)
-            source: "qrc:/splash/splash.jpg"
-            fillMode: Image.PreserveAspectFit
-            smooth: true
-            mipmap: true
-        }
 
         Label {
             Layout.fillWidth: true
@@ -90,7 +85,21 @@ Dialog {
                 }
             }
 
+            // Product: the splash picture, as shown while CanAwesome starts.
+            Image {
+                objectName: "aboutSplash"
+                visible: about.documents[documentList.currentIndex].product === true
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                source: "qrc:/splash/splash.jpg"
+                fillMode: Image.PreserveAspectFit
+                verticalAlignment: Image.AlignTop
+                smooth: true
+                mipmap: true
+            }
+
             ScrollView {
+                visible: about.documents[documentList.currentIndex].product !== true
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
