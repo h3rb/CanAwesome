@@ -367,7 +367,7 @@ SessionStatus Session::status() const
     s.recording = d_->running;
     if (d_->originNs > 0) s.seconds = static_cast<double>(cap::monotonicNowNs() - d_->originNs) / 1e9;
     if (d_->screen) {
-        s.tracks.push_back({"Screen", "screen", d_->screenCount.frames.load(), d_->screenCount.dropped.load(), -120});
+        s.tracks.push_back({"Screen", "screen", d_->screenCount.frames.load(), d_->screenCount.dropped.load(), -120, {}});
     }
     s.warnings = d_->warnings;
     for (const auto& c : d_->cameras) {
@@ -377,7 +377,7 @@ SessionStatus Session::status() const
     }
     for (std::size_t i = 0; i < d_->tracks.size(); ++i) {
         const auto t = d_->tracks[i]->stats();
-        s.tracks.push_back({t.title, d_->trackKinds[i], t.packets, t.queueDrops, t.peakDb});
+        s.tracks.push_back({t.title, d_->trackKinds[i], t.packets, t.queueDrops, t.peakDb, {}});
         if (!t.error.empty() && s.error.empty()) s.error = t.title + ": " + t.error;
     }
     return s;
