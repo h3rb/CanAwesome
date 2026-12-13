@@ -13,7 +13,7 @@ Dialog {
     modal: true
     standardButtons: Dialog.Close
     width: Math.min(820, parent !== null ? parent.width - 80 : 820)
-    height: Math.min(640, parent !== null ? parent.height - 80 : 640)
+    height: Math.min(860, parent !== null ? parent.height - 80 : 860)
     anchors.centerIn: parent
     Overlay.modal: Rectangle { color: "#99000000" }
 
@@ -45,6 +45,17 @@ Dialog {
     ColumnLayout {
         anchors.fill: parent
         spacing: 10
+
+        // The splash picture, as shown while CanAwesome starts.
+        Image {
+            objectName: "aboutSplash"
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(width * sourceSize.height / Math.max(1, sourceSize.width), about.availableHeight * 0.45)
+            source: "qrc:/splash/splash.jpg"
+            fillMode: Image.PreserveAspectFit
+            smooth: true
+            mipmap: true
+        }
 
         Label {
             Layout.fillWidth: true
