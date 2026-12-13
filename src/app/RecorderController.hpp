@@ -76,7 +76,8 @@ public:
     // config: target ("display", "window", "region" or "none"), display (index), region ([x, y, width, height];
     // target display: a crop in the display's physical pixels, optional; target region: virtual-desktop physical
     // pixels, on one display or across several), window (handle as a string), fps,
-    // microphones (list of ids), systemAudio (bool), camera (id or ""), format ("mkv" or "mp4"),
+    // microphones (list of ids), systemAudio (bool), cameras (list of ids, one track each; camera, one id, is
+    // still read), format ("mkv" or "mp4"),
     // replay (seconds; > 0: instant replay, nothing is written until saveReplay()).
     Q_INVOKABLE bool start(const QVariantMap& config);
     // Returns at once; recordingChanged fires again when the file is closed.
@@ -108,11 +109,15 @@ signals:
 private:
     void poll();
     void setMessage(const QString& m);
+    // `base`, then a line for each webcam left out or stopped (warnings_).
+    QString withWarnings(const QString& base) const;
     void scanUnfinished();
     void finishStop();
     void finishReplay(const QString& path, double seconds, const QString& error);
 
     QVariantList displays_, windows_, microphones_, cameras_, tracks_;
+    QStringList warnings_;  // webcams left out at the start or stopped since, worded for the page
+    QString recordingMessage_; // what the page said when recording started, shown again above new warnings
     QString outputFolder_;
     bool recording_ = false;
     bool saving_ = false;

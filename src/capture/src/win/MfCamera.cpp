@@ -17,10 +17,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -48,6 +50,35 @@ void check(HRESULT hr, const char* what)
         std::snprintf(buf, sizeof(buf), " (0x%08lx)", static_cast<unsigned long>(hr));
         throw std::runtime_error(std::string(what) + buf);
     }
+}
+
+// What a camera failure means to the person recording, or "" when the code says nothing useful. USB
+// webcams share their port's bandwidth: a second one on the same port or hub often opens but cannot start
+// streaming, which Windows reports with the same codes as a camera another app holds.
+std::string cameraTrouble(HRESULT hr)
+{
+    if (hr == MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED || hr == MF_E_VIDEO_DEVICE_LOCKED ||
+        hr == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) || hr == HRESULT_FROM_WIN32(ERROR_BUSY)) {
+        return "in use by another app";
+    }
+    if (hr == E_ACCESSDENIED) return "Windows does not let apps use the camera (Settings, Privacy & security, Camera)";
+    if (hr == MF_E_HW_MFT_FAILED_START_STREAMING || hr == HRESULT_FROM_WIN32(ERROR_NO_SYSTEM_RESOURCES) ||
+        hr == E_OUTOFMEMORY || hr == HRESULT_FROM_WIN32(ERROR_GEN_FAILURE)) {
+        return "could not start: another app may be using it, or its USB port has no bandwidth left "
+               "(plug it into another USB port, away from the other webcams)";
+    }
+    if (hr == MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED || hr == HRESULT_FROM_WIN32(ERROR_DEVICE_NOT_CONNECTED) ||
+        hr == HRESULT_FROM_WIN32(ERROR_DEVICE_REMOVED)) {
+        return "unplugged";
+    }
+    return {};
+}
+
+std::string hex(HRESULT hr)
+{
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "0x%08lx", static_cast<unsigned long>(hr));
+    return buf;
 }
 
 // MFStartup once per process; Media Foundation reference-counts it.
@@ -141,15 +172,15 @@ public:
                 break;
             }
         }
-        if (!chosen) throw std::runtime_error("camera not found: " + options.id);
+        if (!chosen) throw std::runtime_error("camera not found (unplugged?)");
         name_ = allocatedString(chosen.get(), MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME);
-        check(chosen->ActivateObject(IID_PPV_ARGS(source_.put())), "open camera (in use by another app?)");
+        fail(chosen->ActivateObject(IID_PPV_ARGS(source_.put())), "could not be opened (in use by another app?)");
 
         winrt::com_ptr<IMFAttributes> attrs;
         check(MFCreateAttributes(attrs.put(), 2), "MFCreateAttributes");
         // The reader adds the MJPG decoder and the colour converter to RGB32.
         attrs->SetUINT32(MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, TRUE);
-        check(MFCreateSourceReaderFromMediaSource(source_.get(), attrs.get(), reader_.put()), "source reader");
+        fail(MFCreateSourceReaderFromMediaSource(source_.get(), attrs.get(), reader_.put()), "could not be read");
 
         // Pick the camera's mode closest to the wanted size, then rate. Uncompressed beats MJPG at a tie
         // (no decode), and MJPG beats nothing: most cameras offer 1080p30 only as MJPG over USB 2.
@@ -176,7 +207,7 @@ public:
             }
         }
         if (!best) throw std::runtime_error(name_ + ": no usable video mode");
-        check(reader_->SetCurrentMediaType(stream, nullptr, best.get()), "set camera mode");
+        fail(reader_->SetCurrentMediaType(stream, nullptr, best.get()), "refused its own video mode");
 
         winrt::com_ptr<IMFMediaType> out;
         check(MFCreateMediaType(out.put()), "MFCreateMediaType");
@@ -197,6 +228,7 @@ public:
         desc.Usage = D3D11_USAGE_DEFAULT;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
         check(device_->CreateTexture2D(&desc, nullptr, texture_.put()), "camera texture");
+        firstPicture();
         return mode_;
     }
 
@@ -224,6 +256,47 @@ public:
     }
 
 private:
+    // Throws std::runtime_error naming the camera and, where the code tells, what is wrong.
+    void fail(HRESULT hr, const char* what) const
+    {
+        if (SUCCEEDED(hr)) return;
+        const std::string trouble = cameraTrouble(hr);
+        throw std::runtime_error((name_.empty() ? std::string("Webcam") : name_) + ": " + (trouble.empty() ? what : trouble) +
+                                 " (" + hex(hr) + ")");
+    }
+
+    // Starts the camera and waits for one picture, so a camera that opens but cannot stream (no USB
+    // bandwidth left, taken by another app) fails before the recording starts instead of giving an empty
+    // track. The read blocks with no timeout of its own, so it runs on a thread; shutting the source down
+    // ends it if the camera stays silent. The picture is dropped: it is from before the recording's origin.
+    void firstPicture()
+    {
+        auto read = std::async(std::launch::async, [this]() -> HRESULT {
+            CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            DWORD flags = 0;
+            LONGLONG sampleTime = 0;
+            HRESULT hr = S_OK;
+            // Some cameras send a stream tick or an empty sample before their first picture.
+            for (int i = 0; i < 10 && SUCCEEDED(hr); ++i) {
+                winrt::com_ptr<IMFSample> sample;
+                flags = 0;
+                hr = reader_->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, nullptr, &flags, &sampleTime, sample.put());
+                if (SUCCEEDED(hr) && (flags & MF_SOURCE_READERF_ERROR) != 0) hr = MF_E_HW_MFT_FAILED_START_STREAMING;
+                if (SUCCEEDED(hr) && (flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0) hr = MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED;
+                if (SUCCEEDED(hr) && sample) break;
+            }
+            CoUninitialize();
+            return hr;
+        });
+        if (read.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+            source_->Shutdown(); // ends the read
+            read.wait();
+            throw std::runtime_error(name_ + ": sent no picture for 5 seconds (its USB port may have no bandwidth left; "
+                                             "plug it into another USB port, away from the other webcams)");
+        }
+        fail(read.get(), "could not start");
+    }
+
     void loop()
     {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -239,10 +312,18 @@ private:
             if (FAILED(hr) || (flags & MF_SOURCE_READERF_ERROR) != 0) {
                 std::lock_guard lock(statsMutex_);
                 ++stats_.readErrors;
-                if (stats_.readErrors > 50) break; // unplugged
+                if (stats_.readErrors > 50) { // unplugged, or taken over by another app
+                    const std::string trouble = FAILED(hr) ? cameraTrouble(hr) : std::string();
+                    stats_.error = trouble.empty() ? "stopped sending pictures (unplugged?)" : trouble;
+                    break;
+                }
                 continue;
             }
-            if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0) break;
+            if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0) {
+                std::lock_guard lock(statsMutex_);
+                if (running_) stats_.error = "stopped sending pictures (unplugged?)";
+                break;
+            }
             if (!sample) continue;
             if ((flags & MF_SOURCE_READERF_STREAMTICK) != 0) {
                 std::lock_guard lock(statsMutex_);

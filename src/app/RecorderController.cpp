@@ -89,9 +89,14 @@ void RecorderController::refresh()
                                             {QStringLiteral("label"), QString::fromStdString(a.name)},
                                             {QStringLiteral("isDefault"), a.isDefault}});
         }
+        // Two webcams of one model share a name: number the second so the page can tell them apart.
+        QStringList labels;
         for (const auto& c : cap::listCameras()) {
-            cameras_.append(QVariantMap{{QStringLiteral("id"), QString::fromStdString(c.id)},
-                                        {QStringLiteral("label"), QString::fromStdString(c.name)}});
+            const QString name = QString::fromStdString(c.name);
+            QString label = name;
+            for (int n = 2; labels.contains(label); ++n) label = QStringLiteral("%1 (%2)").arg(name).arg(n);
+            labels.append(label);
+            cameras_.append(QVariantMap{{QStringLiteral("id"), QString::fromStdString(c.id)}, {QStringLiteral("label"), label}});
         }
     } catch (const std::exception& e) {
         setMessage(tr("Could not list devices: %1").arg(QString::fromUtf8(e.what())));
@@ -130,7 +135,14 @@ bool RecorderController::start(const QVariantMap& config)
     }
     for (const QVariant& m : config.value(QStringLiteral("microphones")).toList()) o.mics.push_back(m.toString().toStdString());
     o.systemAudio = config.value(QStringLiteral("systemAudio")).toBool();
-    o.webcam = config.value(QStringLiteral("camera")).toString().toStdString();
+    QStringList cameras = config.value(QStringLiteral("cameras")).toStringList();
+    const QString camera = config.value(QStringLiteral("camera")).toString();
+    if (!camera.isEmpty() && !cameras.contains(camera)) cameras.prepend(camera);
+    for (const QString& id : cameras) {
+        recorder::WebcamOptions w;
+        w.id = id.toStdString();
+        o.webcams.push_back(w);
+    }
     o.replaySeconds = replaySeconds;
 
     auto session = std::make_unique<recorder::Session>();
@@ -141,6 +153,8 @@ bool RecorderController::start(const QVariantMap& config)
         return false;
     }
     session_ = std::move(session);
+    warnings_.clear();
+    for (const std::string& w : session_->status().warnings) warnings_.append(tr("Left out %1").arg(QString::fromStdString(w)));
     replay_ = replaySeconds > 0;
     replayFormat_ = format;
     if (!replay_) {
@@ -151,8 +165,9 @@ bool RecorderController::start(const QVariantMap& config)
     emit markersChanged();
     recording_ = true;
     emit recordingChanged();
-    setMessage(replay_ ? tr("Instant replay: the last %1 s are kept in memory until you save them").arg(replaySeconds)
-                       : tr("Recording to %1").arg(QDir::toNativeSeparators(path)));
+    recordingMessage_ = replay_ ? tr("Instant replay: the last %1 s are kept in memory until you save them").arg(replaySeconds)
+                                : tr("Recording to %1").arg(QDir::toNativeSeparators(path));
+    setMessage(withWarnings(recordingMessage_));
     timer_.start();
     poll();
     return true;
@@ -188,7 +203,7 @@ void RecorderController::finishStop()
         emit recordingChanged();
         return;
     }
-    if (!failed) setMessage(tr("Saved %1 (%2 s)").arg(QDir::toNativeSeparators(lastFile_)).arg(seconds_, 0, 'f', 1));
+    if (!failed) setMessage(withWarnings(tr("Saved %1 (%2 s)").arg(QDir::toNativeSeparators(lastFile_)).arg(seconds_, 0, 'f', 1)));
     emit recordingChanged();
     if (!failed && !lastFile_.isEmpty()) emit recordingFinished(lastFile_);
 }
@@ -270,7 +285,9 @@ void RecorderController::setProject(ProjectController* project)
                  "fps":{"type":"integer","minimum":1,"maximum":240,"default":60},
                  "microphones":{"type":"array","items":{"type":"string"}},
                  "systemAudio":{"type":"boolean","default":false},
-                 "camera":{"type":"string","default":""},
+                 "cameras":{"type":"array","items":{"type":"string"},
+                     "description":"webcam ids, each on its own track; one that cannot start is left out and named in the message"},
+                 "camera":{"type":"string","default":"","description":"one webcam id, the older form of cameras"},
                  "format":{"enum":["mkv","mp4"],"default":"mkv"},
                  "replay":{"type":"number","minimum":0,"maximum":600,"default":0}},
                  "additionalProperties":false})"),
@@ -314,6 +331,8 @@ void RecorderController::setProject(ProjectController* project)
             });
     bus.add({"record.status", "Recording status", core::Json::parse(R"({"type":"object","additionalProperties":false})"), false},
             [this](const core::Json&) {
+                core::Json warnings = core::Json::array();
+                for (const QString& w : warnings_) warnings.push_back(w.toStdString());
                 core::CommandResult r;
                 r.value = {{"recording", recording_},
                            {"saving", saving_},
@@ -321,6 +340,7 @@ void RecorderController::setProject(ProjectController* project)
                            {"savingReplay", savingReplay_},
                            {"seconds", seconds_},
                            {"lastFile", lastFile_.toStdString()},
+                           {"warnings", warnings},
                            {"message", message_.toStdString()}};
                 return r;
             });
@@ -338,8 +358,18 @@ void RecorderController::poll()
                                    {QStringLiteral("kind"), QString::fromStdString(t.kind)},
                                    {QStringLiteral("frames"), static_cast<qulonglong>(t.frames)},
                                    {QStringLiteral("dropped"), static_cast<qulonglong>(t.dropped)},
-                                   {QStringLiteral("peakDb"), t.peakDb}});
+                                   {QStringLiteral("peakDb"), t.peakDb},
+                                   {QStringLiteral("problem"), QString::fromStdString(t.problem)}});
     }
+    // A webcam that stopped mid-recording (unplugged, taken by another app): the rest records on.
+    bool more = false;
+    for (const std::string& w : s.warnings) {
+        const QString line = QString::fromStdString(w);
+        if (warnings_.contains(line) || warnings_.contains(tr("Left out %1").arg(line))) continue;
+        warnings_.append(line);
+        more = true;
+    }
+    if (more && recording_ && !saving_) setMessage(withWarnings(recordingMessage_));
     if (!s.error.empty()) setMessage(QString::fromStdString(s.error));
     emit statusChanged();
 }
@@ -372,6 +402,11 @@ void RecorderController::recoverUnfinished()
     scanUnfinished();
     setMessage(failed.isEmpty() ? tr("Repaired %n recording(s).", nullptr, ok)
                                 : tr("Repaired %1; could not repair %2").arg(ok).arg(failed.join(QStringLiteral("; "))));
+}
+
+QString RecorderController::withWarnings(const QString& base) const
+{
+    return warnings_.isEmpty() ? base : base + QLatin1Char('\n') + warnings_.join(QLatin1Char('\n'));
 }
 
 void RecorderController::setMessage(const QString& m)

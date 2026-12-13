@@ -39,6 +39,7 @@ struct CameraStats {
     // time; both on the capture clock), or "arrival" (when the frame reached us, late by the camera's latency).
     std::string clock;
     double lagMs = 0; // last frame: how long before its arrival it was captured (0 with the arrival clock)
+    std::string error; // set when the camera stopped sending pictures by itself (unplugged, taken over)
 };
 
 // A webcam. Frames are BGRA textures on the camera's own native device (ID3D11Device* on Windows), timed
@@ -46,7 +47,9 @@ struct CameraStats {
 class CameraCapture {
 public:
     virtual ~CameraCapture() = default;
-    // Throws std::runtime_error when the camera cannot be opened (missing, in use, no usable mode).
+    // Throws std::runtime_error when the camera cannot be opened (missing, in use, no usable mode, no USB
+    // bandwidth left), with a message fit to show people. Starts the camera streaming and waits for its first
+    // picture, so a camera that cannot stream fails here rather than after the recording started.
     virtual CameraMode open(const CameraOptions& options) = 0;
     [[nodiscard]] virtual void* device() const = 0;
     // Frames arrive on a backend thread until stop().

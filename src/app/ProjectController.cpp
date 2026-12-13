@@ -1976,6 +1976,10 @@ void ProjectController::addWebcams(const QString& path, const QString& screenTra
     }
     const QFileInfo file(path);
     int n = 0;
+    int placedCount = 0; // webcams put on the timeline so far: each goes on a track above the last
+    // Up to three webcams sit side by side along the bottom; more get smaller, four to a row, rows going up.
+    const int perRow = extras.size() <= 3 ? 3 : 4;
+    const double widthShare = extras.size() <= 3 ? 0.28 : 0.2;
     for (const media::ExtraVideo& v : extras) {
         ++n;
         const QString out = file.absolutePath() + QLatin1Char('/') + file.completeBaseName() +
@@ -2003,6 +2007,7 @@ void ProjectController::addWebcams(const QString& path, const QString& screenTra
         int above = 0;
         for (std::size_t i = 0; i < project_.tracks.size(); ++i)
             if (QString::fromStdString(project_.tracks[i].id) == screenTrack) above = static_cast<int>(i) + 1;
+        above += placedCount;
         const QVariant media = run(QStringLiteral("media.add"), {{QStringLiteral("path"), out},
                                                                  {QStringLiteral("duration"), probe.seconds},
                                                                  {QStringLiteral("video"), true},
@@ -2021,17 +2026,23 @@ void ProjectController::addWebcams(const QString& path, const QString& screenTra
                                                    .toString()
                                              : QString();
         if (clip.isEmpty()) continue;
-        // Picture in picture: 28% of the width, 40 px in from the bottom right corner, rounded and upright. A
-        // track above the first starts in a corner of its own (render::placeTrack); one keyframe moves it from there.
+        const int slot = placedCount++;
+        // Picture in picture: 28% of the width, 40 px in from the bottom right corner, rounded and upright; a
+        // second webcam to its left, and so on. A track above the first starts in a corner of its own
+        // (render::placeTrack); one keyframe moves it from there.
         std::size_t index = 0;
         const QString trackId = track.toMap().value(QStringLiteral("id")).toString();
         for (std::size_t i = 0; i < project_.tracks.size(); ++i)
             if (QString::fromStdString(project_.tracks[i].id) == trackId) index = i;
         const render::Layer placed = render::placeTrack(index, QSizeF(core::kCanvasWidth, core::kCanvasHeight));
-        const double scale = 0.28 * core::kCanvasWidth / placed.rect.width();
+        const double scale = widthShare * core::kCanvasWidth / placed.rect.width();
         const double margin = 40;
-        const QPointF centre(core::kCanvasWidth - margin - placed.rect.width() * scale / 2,
-                             core::kCanvasHeight - margin - placed.rect.height() * scale / 2);
+        const double w = placed.rect.width() * scale;
+        const double h = placed.rect.height() * scale;
+        const int column = slot % perRow;
+        const int row = slot / perRow;
+        const QPointF centre(core::kCanvasWidth - margin - w / 2 - column * (w + margin / 2),
+                             core::kCanvasHeight - margin - h / 2 - row * (h + margin / 2));
         run(QStringLiteral("clip.set-shape"), {{QStringLiteral("clip"), clip}, {QStringLiteral("shape"), QStringLiteral("rounded")}});
         run(QStringLiteral("clip.set-keyframe"), {{QStringLiteral("clip"), clip},
                                                   {QStringLiteral("at"), clipStart},
