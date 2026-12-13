@@ -652,6 +652,20 @@ int main(int argc, char* argv[])
             QMetaObject::invokeMethod(page, "begin", Q_ARG(QVariant, config));
             return rec->recording();
         };
+        // The same with the window kept open and the screen picked to start off, on the Record strip.
+        auto startOpen = [rec, page]() {
+            QVariantMap config{{QStringLiteral("target"), QStringLiteral("display")}, {QStringLiteral("fps"), 30},
+                               {QStringLiteral("format"), QStringLiteral("mkv")}};
+            page->setProperty("whileRecording", QStringLiteral("open"));
+            QMetaObject::invokeMethod(page, "setStartOff", Q_ARG(QVariant, QStringLiteral("screen")), Q_ARG(QVariant, true));
+            QMetaObject::invokeMethod(page, "begin", Q_ARG(QVariant, config));
+            QMetaObject::invokeMethod(page, "setStartOff", Q_ARG(QVariant, QStringLiteral("screen")), Q_ARG(QVariant, false));
+            return rec->recording();
+        };
+        auto grabMain = [main, folder, say](const char* name) {
+            auto* quick = qobject_cast<QQuickWindow*>(main);
+            return say(name, quick != nullptr && main->isVisible() && quick->grabWindow().save(folder.filePath(QString::fromLatin1(name))));
+        };
         auto start = [rec, project, deck](double replay) {
             QVariantList mics;
             for (const QVariant& m : rec->microphones())
@@ -673,6 +687,15 @@ int main(int argc, char* argv[])
         };
         auto stopped = [rec] { return !rec->recording() && !rec->saving(); };
         auto steps = std::make_shared<std::vector<Step>>(std::vector<Step>{
+            {1000, [startOpen, say] { return say("Record with the window kept open", startOpen()); }},
+            {1500, [rec, main, grabMain, say] {
+                 const QVariantList tracks = rec->tracks();
+                 return say("the window stays open", main->isVisible())
+                        && say("the screen started off", !tracks.isEmpty() && !tracks.constFirst().toMap().value(QStringLiteral("on")).toBool())
+                        && grabMain("strip-recording.png");
+             }},
+            {100, [rec, say] { rec->stop(); return say("stopped from the strip", true); }},
+            {3000, [stopped, say] { return say("closed", stopped()); }},
             {1000, [startOnPage, say] { return say("Record with the deck picked", startOnPage()); }},
             {1500, [grab, main, say] { return say("the deck replaces the window", !main->isVisible()) && grab("deck-recording.png"); }},
             {100, [project, say] {
