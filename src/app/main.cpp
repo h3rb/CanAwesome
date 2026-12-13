@@ -673,6 +673,9 @@ int main(int argc, char* argv[])
             {600, [grab] { return grab("deck-sources-off.png"); }},
             {100, [project, say] { return say("record.pause", project->run(QStringLiteral("record.pause")).isValid()); }},
             {600, [grab] { return grab("deck-paused.png"); }},
+            {100, [deck] { return deck->setProperty("roomAcross", 420.0); }},
+            {600, [grab, deck, say] { return say("two lines on a narrow screen", deck->property("twoLines").toBool()) && grab("deck-two-lines.png"); }},
+            {100, [deck] { return deck->setProperty("roomAcross", QGuiApplication::primaryScreen()->availableGeometry().width()); }},
             {100, [page, say] { return say("Stop and edit", QMetaObject::invokeMethod(page, "stopAndEdit")); }},
             {3000, [stopped, main, deck, project, say] {
                  return say("closed", stopped()) && say("the window is back and the deck gone", main->isVisible() && !deck->isVisible())
