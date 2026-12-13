@@ -14,7 +14,10 @@ QtObject {
         property bool iconsOnly: false
         // Read before Qt starts, too: NativeSplash.cpp (Windows) and main.cpp read ui/skipSplash themselves.
         property bool skipSplash: false
+        property bool deckTwoLines: false // the control deck always on two lines, not only on a narrow screen
     }
+    readonly property bool deckTwoLines: settings.deckTwoLines
+    function setDeckTwoLines(on) { settings.deckTwoLines = on }
     readonly property bool iconsOnly: settings.iconsOnly
     function setIconsOnly(on) { settings.iconsOnly = on }
     readonly property bool skipSplash: settings.skipSplash

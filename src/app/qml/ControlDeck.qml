@@ -33,7 +33,7 @@ Window {
     readonly property real oneLineWidth: clockGroup.implicitWidth + sourcesGroup.implicitWidth + controlsGroup.implicitWidth + 2 * 8 + 16
     // The room across the screen the deck is on (a test can set it to try a small screen).
     property real roomAcross: Screen.desktopAvailableWidth
-    readonly property bool twoLines: oneLineWidth > roomAcross - 32
+    readonly property bool twoLines: Ui.deckTwoLines || oneLineWidth > roomAcross - 32
 
     signal stopAndEditRequested()
     signal stopRequested()
