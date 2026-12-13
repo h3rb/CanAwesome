@@ -3,6 +3,7 @@
 // The recorder: pick what to record, record, and get the file. One recording at a time.
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl
 import QtQuick.Layouts
 import QtCore
 import QtQuick.Dialogs
@@ -109,7 +110,8 @@ Pane {
         category: "recorder"
         property alias countdown: countdownBox.checked
         property bool minimize: false        // before the control deck: minimize while recording (read once)
-        property string whileRecording: "unset" // "deck", "minimize" or "" (keep the window as it is)
+        property string whileRecording: "unset" // "open", "deck" or "minimize"
+        property string startOff: "{}" // the sources to start switched off, as a JSON object of keys
         property alias addToTimeline: addToTimelineBox.checked
         property alias fps: fpsBox.currentIndex
         property alias systemAudio: systemAudio.checked
@@ -137,6 +139,9 @@ Pane {
         saved.cameras = JSON.stringify(selectedCameras())
     }
 
+    // The settings and the peripherals side by side, when the window is wide enough for both.
+    readonly property bool wideForm: formScroll.availableWidth >= settingsGrid.implicitWidth + peripheralsColumn.implicitWidth + 40
+
     // How many webcams are ticked, for the bandwidth note.
     property int selectedCameraCount: 0
     function countCameras() { selectedCameraCount = selectedCameras().length }
@@ -146,12 +151,69 @@ Pane {
                                       && displayBox.currentIndex < rec.displays.length
                                       ? rec.displays[displayBox.currentIndex].refreshHz : 0
 
-    // What happens to this window while recording: "deck" puts the control deck in its place, "minimize"
-    // minimizes it, "" leaves it be. Picking the one already picked turns it off.
-    property string whileRecording: saved.whileRecording !== "unset" ? saved.whileRecording : saved.minimize ? "minimize" : ""
+    // What happens to this window while recording: "open" leaves it be (the Record strip has the controls),
+    // "deck" puts the control deck in its place, "minimize" minimizes it. Always one of the three.
+    property string whileRecording: saved.whileRecording === "deck" || saved.whileRecording === "minimize" ? saved.whileRecording
+                                    : saved.whileRecording === "unset" && saved.minimize ? "minimize" : "open"
     function pickWhileRecording(mode) {
-        page.whileRecording = page.whileRecording === mode ? "" : mode
-        saved.whileRecording = page.whileRecording
+        page.whileRecording = mode
+        saved.whileRecording = mode
+    }
+
+    // The sources to start switched off, by key ("screen", "system", "mic:<id>", "webcam:<id>").
+    property var startOff: { try { return JSON.parse(saved.startOff) } catch (e) { return {} } }
+    function setStartOff(key, off) {
+        const next = Object.assign({}, page.startOff)
+        if (off) next[key] = true
+        else delete next[key]
+        page.startOff = next
+        saved.startOff = JSON.stringify(next)
+    }
+
+    // What the Record strip shows before recording: the screen source, the ticked webcams and microphones,
+    // and computer audio. Ticking a box bumps sourcesRev, so this follows the form.
+    property int sourcesRev: 0
+    readonly property var plannedSources: {
+        page.sourcesRev
+        const list = []
+        if (!sourceNone.checked) {
+            // Read here so the name follows them.
+            void [sourceDisplay.checked, sourceRegion.checked, sourceWindow.checked, displayBox.currentIndex, windowBox.currentIndex, page.region]
+            list.push({ key: "screen", kind: "screen", name: page.screenLabel() })
+        }
+        for (let i = 0; i < cameraRepeater.count; ++i) {
+            const box = cameraRepeater.itemAt(i)
+            if (box && box.checked) list.push({ key: "webcam:" + box.deviceId, kind: "webcam", name: box.text })
+        }
+        for (let i = 0; i < micRepeater.count; ++i) {
+            const box = micRepeater.itemAt(i)
+            if (box && box.checked) list.push({ key: "mic:" + box.deviceId, kind: "mic", name: box.text })
+        }
+        if (systemAudio.checked) list.push({ key: "system", kind: "system", name: qsTr("Computer audio") })
+        return list
+    }
+    // The screen's name while recording, fixed when Record is pressed.
+    property string recordingScreenLabel: qsTr("Screen")
+
+    // Switches off the sources picked to start off, once the recording has its tracks (in the session's
+    // order: screen, the webcams that started, microphones, computer audio).
+    function applyStartOff(plan) {
+        const tracks = rec.tracks
+        let cam = 0, mic = 0
+        const cams = plan.filter(p => p.kind === "webcam"), mics = plan.filter(p => p.kind === "mic")
+        for (let i = 0; i < tracks.length; ++i) {
+            const t = tracks[i]
+            let key = ""
+            if (t.kind === "screen") key = "screen"
+            else if (t.kind === "system") key = "system"
+            else if (t.kind === "mic") key = mic < mics.length ? mics[mic++].key : ""
+            else if (t.kind === "webcam") {
+                // A webcam that would not start has no track: skip to the one this track is named after.
+                while (cam < cams.length && cams[cam].name !== t.title && cams[cam].name.indexOf(t.title + " (") !== 0) ++cam
+                key = cam < cams.length ? cams[cam++].key : ""
+            }
+            if (key !== "" && page.startOff[key] === true) rec.setTrackOn(i, false)
+        }
     }
 
     // Brings the window back once the file is closed, if it was minimized or reduced to the deck for it.
@@ -182,8 +244,8 @@ Pane {
     function screenLabel() {
         if (sourceWindow.checked && windowBox.currentIndex >= 0 && windowBox.currentIndex < rec.windows.length)
             return rec.windows[windowBox.currentIndex].label
-        if (sourceRegion.checked && page.region.length === 4)
-            return qsTr("Region %1×%2").arg(page.region[2]).arg(page.region[3])
+        if (sourceRegion.checked)
+            return page.region.length === 4 ? qsTr("Region %1×%2").arg(page.region[2]).arg(page.region[3]) : qsTr("Region")
         if (displayBox.currentIndex >= 0 && displayBox.currentIndex < rec.displays.length)
             return qsTr("Display %1").arg(rec.displays[displayBox.currentIndex].index + 1)
         return qsTr("Screen")
@@ -192,13 +254,16 @@ Pane {
     property var pendingConfig: null
 
     function begin(config) {
+        const plan = page.plannedSources
+        page.recordingScreenLabel = page.screenLabel()
         if (!rec.start(config)) return
+        page.applyStartOff(plan)
         if (page.whileRecording === "deck") {
-            controlDeck.screenLabel = page.screenLabel()
+            controlDeck.screenLabel = page.recordingScreenLabel
             page.deckShown = true
         }
         // The deck takes the window's place (gone from the taskbar too); minimize only shrinks it.
-        if (page.whileRecording !== "") {
+        if (page.whileRecording === "deck" || page.whileRecording === "minimize") {
             page.minimizedForRecording = true
             if (page.whileRecording === "deck") page.Window.window.hide()
             else page.Window.window.showMinimized()
@@ -283,7 +348,32 @@ Pane {
         onQuitRequested: Qt.quit()
     }
 
+    // The window is no taller than the Record tab needs, so there is no empty space between the settings
+    // and the Record strip. Done when the tab is shown, and never while maximized or full screen.
+    // The other tabs get the window's height back.
+    property int heightBeforeFit: 0
+    function fitWindow() {
+        const w = page.Window.window
+        if (!w || !page.visible || w.visibility !== Window.Windowed) return
+        const need = page.topPadding + page.bottomPadding + pageColumn.implicitHeight
+        const spare = page.height - need
+        if (spare > 1) {
+            if (page.heightBeforeFit === 0) page.heightBeforeFit = w.height
+            w.height = Math.round(w.height - spare)
+        }
+    }
+    function unfitWindow() {
+        const w = page.Window.window
+        if (w && page.heightBeforeFit > 0 && w.visibility === Window.Windowed) w.height = page.heightBeforeFit
+        page.heightBeforeFit = 0
+    }
+    onVisibleChanged: if (visible) Qt.callLater(page.fitWindow); else page.unfitWindow()
+    Component.onCompleted: fitTimer.start()
+    // Once the device lists have filled in.
+    Timer { id: fitTimer; interval: 400; onTriggered: page.fitWindow() }
+
     ColumnLayout {
+        id: pageColumn
         anchors.fill: parent
         spacing: 12
         enabled: true
@@ -308,403 +398,341 @@ Pane {
             }
         }
 
-        // The settings scroll when the window is short (many audio devices make a long list); the Record
-        // row below them always stays in view. (The form inside keeps its old indentation.)
+        // The settings take the room above the Record strip, and scroll when the window is short (many
+        // audio devices make a long list); the strip stays at the bottom of the window, always in view. (The form inside keeps its old indentation.)
         ScrollView {
             id: formScroll
             objectName: "recorderForm"
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.preferredHeight: form.implicitHeight
-            Layout.maximumHeight: form.implicitHeight
             Layout.minimumHeight: Math.min(form.implicitHeight, 160)
             contentWidth: availableWidth
             contentHeight: form.implicitHeight
             clip: true
+        // What to record on the left (Screen Capture, then Recording), the peripherals on the right; one
+        // above the other when the window is too narrow for both side by side.
         GridLayout {
             id: form
             width: formScroll.availableWidth
-            columns: 2
-            columnSpacing: 16
-            rowSpacing: 8
+            columns: page.wideForm ? 2 : 1
+            columnSpacing: 40
+            rowSpacing: 16
             enabled: !rec.recording
-            Layout.fillWidth: true
 
-            SectionHeader { text: qsTr("Screen Capture"); first: true }
-
-            Label { text: qsTr("Source") }
-            RowLayout {
-                RadioButton { id: sourceDisplay; objectName: "sourceDisplay"; text: qsTr("Display"); checked: saved.source === "display"; ToolTip.visible: hovered; ToolTip.text: qsTr("Record a whole display") }
-                RadioButton { id: sourceRegion; objectName: "sourceRegion"; text: qsTr("Region"); checked: saved.source === "region"; ToolTip.visible: hovered; ToolTip.text: qsTr("Record a rectangle you drag on a display") }
-                RadioButton { id: sourceWindow; objectName: "sourceWindow"; text: qsTr("Window"); checked: saved.source === "window"; ToolTip.visible: hovered; ToolTip.text: qsTr("Record one window, even when others cover it") }
-                RadioButton { id: sourceNone; text: qsTr("None"); checked: saved.source === "none"; ToolTip.visible: hovered; ToolTip.text: qsTr("Record no screen: only microphones, computer sound and the webcam") }
-            }
-
-            Label { text: sourceWindow.checked ? qsTr("Window") : qsTr("Display"); visible: !sourceNone.checked }
-            ComboBox {
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Which display, or which window, to record")
-                id: displayBox
-                objectName: "displayBox"
-                visible: sourceDisplay.checked || sourceRegion.checked
-                // A region stays while it still touches the display chosen.
-                onActivated: if (!page.regionTouches(currentIndex)) page.region = []
+            GridLayout {
+                id: settingsGrid
+                objectName: "settingsColumn"
+                Layout.alignment: Qt.AlignTop
                 Layout.fillWidth: true
-                Layout.maximumWidth: 640
-                model: rec.displays
-                textRole: "label"
-                Component.onCompleted: {
-                    for (let i = 0; i < rec.displays.length; ++i)
-                        if (rec.displays[i].label.indexOf(", main") >= 0) currentIndex = i
+                Layout.maximumWidth: page.wideForm ? 760 : Number.POSITIVE_INFINITY
+                columns: 2
+                columnSpacing: 16
+                rowSpacing: 8
+
+                SectionHeader { text: qsTr("Screen Capture"); first: true }
+
+                Label { text: qsTr("Source") }
+                RowLayout {
+                    RadioButton { id: sourceDisplay; objectName: "sourceDisplay"; text: qsTr("Display"); checked: saved.source === "display"; ToolTip.visible: hovered; ToolTip.text: qsTr("Record a whole display") }
+                    RadioButton { id: sourceRegion; objectName: "sourceRegion"; text: qsTr("Region"); checked: saved.source === "region"; ToolTip.visible: hovered; ToolTip.text: qsTr("Record a rectangle you drag on a display") }
+                    RadioButton { id: sourceWindow; objectName: "sourceWindow"; text: qsTr("Window"); checked: saved.source === "window"; ToolTip.visible: hovered; ToolTip.text: qsTr("Record one window, even when others cover it") }
+                    RadioButton { id: sourceNone; text: qsTr("None"); checked: saved.source === "none"; ToolTip.visible: hovered; ToolTip.text: qsTr("Record no screen: only microphones, computer sound and the webcam") }
                 }
-            }
-            RowLayout {
-                visible: sourceWindow.checked
-                Layout.fillWidth: true
+
+                Label { text: sourceWindow.checked ? qsTr("Window") : qsTr("Display"); visible: !sourceNone.checked }
                 ComboBox {
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Which window to record")
-                    id: windowBox
-                    objectName: "windowBox"
+                    ToolTip.text: qsTr("Which display, or which window, to record")
+                    id: displayBox
+                    objectName: "displayBox"
+                    visible: sourceDisplay.checked || sourceRegion.checked
+                    // A region stays while it still touches the display chosen.
+                    onActivated: if (!page.regionTouches(currentIndex)) page.region = []
                     Layout.fillWidth: true
                     Layout.maximumWidth: 640
-                    model: rec.windows
+                    model: rec.displays
                     textRole: "label"
-                }
-                CheckBox {
-                    id: outlineBox
-                    objectName: "outlineBox"
-                    text: qsTr("Outline it")
-                    checked: true
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Draw a line round the chosen window while this tab is open. It never shows in recordings")
-                }
-            }
-
-            Label { text: qsTr("Region"); visible: sourceRegion.checked }
-            RowLayout {
-                visible: sourceRegion.checked
-                Button {
-                    icon.source: Ui.icon("region")
-                    icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
-                    display: AbstractButton.TextBesideIcon
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Drag a rectangle on the screen to record just that part")
-                    text: page.region.length === 4 ? qsTr("Choose again…") : qsTr("Choose region…")
-                    onClicked: page.chooseRegion()
-                }
-                CheckBox {
-                    id: dimBox
-                    objectName: "dimBox"
-                    text: qsTr("Dim outside")
-                    checked: true
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Dim everything outside the chosen region while this tab is open. It never shows in recordings")
-                }
-                Label {
-                    text: page.region.length === 4
-                          ? qsTr("%1 × %2 at %3, %4").arg(page.region[2]).arg(page.region[3]).arg(page.region[0]).arg(page.region[1])
-                          : qsTr("Not chosen yet: Record asks for it")
-                    color: "#8a8a90"
-                }
-            }
-
-            Label { text: qsTr("Frame rate"); visible: !sourceNone.checked }
-            RowLayout {
-                visible: !sourceNone.checked
-                spacing: 12
-                ComboBox {
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Frames per second. 120 needs a display that refreshes at 120 Hz or more")
-                    id: fpsBox
-                    objectName: "fpsBox"
-                    model: ["30 fps", "60 fps", "120 fps"]
-                    currentIndex: 1
-                }
-                // Windows hands over one frame per refresh, so a 60 Hz display cannot give 120 fps.
-                Label {
-                    objectName: "fpsWarning"
-                    visible: page.displayHz > 0 && parseInt(fpsBox.currentText) > Math.round(page.displayHz) + 1
-                    text: qsTr("This display refreshes at %1 Hz, so the recording gets at most %1 frames a second.")
-                          .arg(Math.round(page.displayHz))
-                    color: "#ffb35c"
-                }
-            }
-
-            SectionHeader {
-                text: qsTr("Peripherals")
-                // One Refresh for both lists, at the heading's far right.
-                Button {
-                    icon.source: Ui.icon("refresh")
-                    icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
-                    display: AbstractButton.TextBesideIcon
-                    objectName: "refreshDevices"
-                    text: qsTr("Refresh")
-                    flat: true
-                    enabled: !rec.recording
-                    onClicked: rec.refresh()
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Look again for microphones and webcams (and displays and windows), after plugging one in")
-                }
-            }
-
-            // Microphones and webcams side by side, each with its own column, and one Refresh for both.
-            RowLayout {
-                Layout.columnSpan: 2
-                Layout.fillWidth: true
-                spacing: 48
-                ColumnLayout {
-                    objectName: "microphoneColumn"
-                    Layout.alignment: Qt.AlignTop
-                    spacing: 0
-                    Label { text: qsTr("Microphones"); color: "#a1a1aa"; Layout.bottomMargin: 4 }
-                    Repeater {
-                        id: micRepeater
-                        model: rec.microphones
-                        CheckBox {
-                            required property var modelData
-                            property string deviceId: modelData.id
-                            text: modelData.label
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Record this microphone, on a track of its own so you can fix or mute it later")
-                            // The ones chosen last time; the default microphone before anything was chosen.
-                            checked: saved.microphones === "" ? modelData.isDefault : saved.microphones.split(",").indexOf(modelData.id) >= 0
-                        }
+                    Component.onCompleted: {
+                        for (let i = 0; i < rec.displays.length; ++i)
+                            if (rec.displays[i].label.indexOf(", main") >= 0) currentIndex = i
                     }
-                    Label { visible: rec.microphones.length === 0; text: qsTr("No microphones found"); color: "#8a8a90" }
                 }
-                ColumnLayout {
-                    objectName: "webcamColumn"
-                    Layout.alignment: Qt.AlignTop
-                    spacing: 0
-                    Label { text: qsTr("Webcams"); color: "#a1a1aa"; Layout.bottomMargin: 4 }
-                    Repeater {
-                        id: cameraRepeater
-                        model: rec.cameras
-                        CheckBox {
-                            required property var modelData
-                            property string deviceId: modelData.id
-                            objectName: "camera_" + index
-                            required property int index
-                            text: modelData.label
-                            enabled: !rec.recording
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Record this webcam with the screen, in the same file; each webcam goes on a track of its own when edited")
-                            // The ones chosen last time, while they are plugged in.
-                            checked: page.cameraWasChosen(modelData)
-                            onCheckedChanged: page.countCameras()
-                            Component.onCompleted: Qt.callLater(page.countCameras)
-                            Component.onDestruction: Qt.callLater(page.countCameras)
-                        }
+                RowLayout {
+                    visible: sourceWindow.checked
+                    Layout.fillWidth: true
+                    ComboBox {
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Which window to record")
+                        id: windowBox
+                        objectName: "windowBox"
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: 640
+                        model: rec.windows
+                        textRole: "label"
                     }
-                    Label { visible: rec.cameras.length === 0; text: qsTr("No webcams found"); color: "#8a8a90" }
+                    CheckBox {
+                        id: outlineBox
+                        objectName: "outlineBox"
+                        text: qsTr("Outline it")
+                        checked: true
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Draw a line round the chosen window while this tab is open. It never shows in recordings")
+                    }
+                }
+
+                Label { text: qsTr("Region"); visible: sourceRegion.checked }
+                RowLayout {
+                    visible: sourceRegion.checked
+                    Button {
+                        icon.source: Ui.icon("region")
+                        icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                        display: AbstractButton.TextBesideIcon
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Drag a rectangle on the screen to record just that part")
+                        text: page.region.length === 4 ? qsTr("Choose again…") : qsTr("Choose region…")
+                        onClicked: page.chooseRegion()
+                    }
+                    CheckBox {
+                        id: dimBox
+                        objectName: "dimBox"
+                        text: qsTr("Dim outside")
+                        checked: true
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Dim everything outside the chosen region while this tab is open. It never shows in recordings")
+                    }
                     Label {
-                        visible: page.selectedCameraCount > 1
-                        Layout.maximumWidth: 360
-                        wrapMode: Text.Wrap
-                        text: qsTr("Several webcams on one USB port or hub may not have the bandwidth to run together. One that cannot start is left out, and the rest still record.")
+                        text: page.region.length === 4
+                              ? qsTr("%1 × %2 at %3, %4").arg(page.region[2]).arg(page.region[3]).arg(page.region[0]).arg(page.region[1])
+                              : qsTr("Not chosen yet: Record asks for it")
                         color: "#8a8a90"
                     }
                 }
-                Item { Layout.fillWidth: true }
-            }
-            Rectangle { Layout.columnSpan: 2; Layout.fillWidth: true; Layout.topMargin: 4; Layout.bottomMargin: 4; implicitHeight: 1; color: "#2e2e33" }
 
-            Label { text: qsTr("Computer audio") }
-            CheckBox { id: systemAudio; text: qsTr("Record what the speakers play, on its own track"); ToolTip.visible: hovered; ToolTip.text: qsTr("Record what plays through the speakers, such as a game or a call, on a track of its own") }
+                Label { text: qsTr("Frame rate"); visible: !sourceNone.checked }
+                RowLayout {
+                    visible: !sourceNone.checked
+                    spacing: 12
+                    ComboBox {
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Frames per second. 120 needs a display that refreshes at 120 Hz or more")
+                        id: fpsBox
+                        objectName: "fpsBox"
+                        model: ["30 fps", "60 fps", "120 fps"]
+                        currentIndex: 1
+                    }
+                    // Windows hands over one frame per refresh, so a 60 Hz display cannot give 120 fps.
+                    Label {
+                        objectName: "fpsWarning"
+                        visible: page.displayHz > 0 && parseInt(fpsBox.currentText) > Math.round(page.displayHz) + 1
+                        text: qsTr("This display refreshes at %1 Hz, so the recording gets at most %1 frames a second.")
+                              .arg(Math.round(page.displayHz))
+                        color: "#ffb35c"
+                    }
+                }
 
-            Label { text: qsTr("When I press Record") }
-            RowLayout {
-                CheckBox { id: countdownBox; text: qsTr("Count down 3, 2, 1"); checked: true; ToolTip.visible: hovered; ToolTip.text: qsTr("Count down 3, 2, 1 on screen before recording starts") }
-                // Either one, or neither: picking the one already picked turns it off again.
-                RadioButton {
-                    objectName: "deckChoice"
-                    Layout.leftMargin: 16
-                    checkable: false
-                    checked: page.whileRecording === "deck"
-                    text: qsTr("Reduce this to a control deck until I stop")
-                    onClicked: page.pickWhileRecording("deck")
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 400
-                    ToolTip.text: qsTr("Swap this window for a small one you can drag anywhere: switch each source off and on with a click, pause, or stop and edit. It stays out of the recording. Click again to turn this off")
-                }
-                RadioButton {
-                    objectName: "minimizeChoice"
-                    checkable: false
-                    checked: page.whileRecording === "minimize"
-                    text: qsTr("Minimize this until I stop")
-                    onClicked: page.pickWhileRecording("minimize")
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 400
-                    ToolTip.text: qsTr("Get CanAwesome out of the way while recording. Ctrl+Shift+R or the notification-area icon stops it. Click again to turn this off")
-                }
-            }
+                SectionHeader { text: qsTr("Recording") }
 
-            Label { text: qsTr("When I stop") }
-            CheckBox { id: addToTimelineBox; text: qsTr("Add the recording to the end of the timeline"); checked: true; ToolTip.visible: hovered; ToolTip.text: qsTr("Put the recording at the end of the timeline when you stop, ready to edit") }
+                Label { text: qsTr("Computer audio") }
+                CheckBox { id: systemAudio; text: qsTr("Record what the speakers play, on its own track"); ToolTip.visible: hovered; ToolTip.text: qsTr("Record what plays through the speakers, such as a game or a call, on a track of its own") }
 
-            Label { text: qsTr("Instant replay") }
-            RowLayout {
-                CheckBox {
-                    id: replayBox
-                    objectName: "replayBox"
-                    text: qsTr("Keep only the last")
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 600
-                    ToolTip.text: qsTr("Record all session long without filling the disk: only the last stretch is kept, in memory. When something worth keeping happens, press Save replay or Ctrl+Shift+F9 and that stretch becomes a file of its own.")
+                Label { text: qsTr("While recording") }
+                // Exactly one of the three.
+                RowLayout {
+                    objectName: "whileRecordingChoices"
+                    spacing: 6
+                    ButtonGroup { id: whileGroup }
+                    Repeater {
+                        model: [{ mode: "open", text: qsTr("Keep this window open"), name: "openChoice",
+                                  tip: qsTr("Leave this window as it is while recording; this strip becomes the controls") },
+                                { mode: "deck", text: qsTr("Control deck"), name: "deckChoice",
+                                  tip: qsTr("Swap this window for a small one you can drag anywhere: switch each source off and on with a click, pause, or stop and edit. It stays out of the recording") },
+                                { mode: "minimize", text: qsTr("Minimize"), name: "minimizeChoice",
+                                  tip: qsTr("Get CanAwesome out of the way while recording. Ctrl+Shift+R or the notification-area icon stops it") }]
+                        AbstractButton {
+                            id: choice
+                            required property var modelData
+                            required property int index
+                            objectName: modelData.name
+                            text: modelData.text
+                            checkable: true
+                            checked: page.whileRecording === modelData.mode
+                            ButtonGroup.group: whileGroup
+                            hoverEnabled: true
+                            implicitHeight: 28
+                            implicitWidth: choiceLabel.implicitWidth + 20
+                            background: Rectangle {
+                                radius: 14
+                                color: choice.checked ? (choice.hovered ? "#1e3a5f" : "#172f4d") : choice.hovered ? "#2a2a30" : "#202024"
+                                border.color: choice.checked ? "#3b82f6" : "#3f3f46"
+                            }
+                            contentItem: Label {
+                                id: choiceLabel
+                                text: choice.text
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                font.pixelSize: 12
+                                color: choice.checked ? "#e4e4e7" : "#a1a1aa"
+                            }
+                            onClicked: page.pickWhileRecording(modelData.mode)
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 400
+                            ToolTip.text: modelData.tip
+                        }
+                    }
                 }
-                ComboBox {
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("How much to keep: the last 15 seconds to 2 minutes, in memory")
-                    id: replayLength
-                    objectName: "replayLength"
-                    enabled: replayBox.checked
-                    textRole: "text"
-                    valueRole: "value"
-                    model: [{ text: qsTr("15 seconds"), value: 15 }, { text: qsTr("30 seconds"), value: 30 },
-                            { text: qsTr("1 minute"), value: 60 }, { text: qsTr("2 minutes"), value: 120 }]
-                    currentIndex: 1
-                    implicitWidth: 140
-                }
-                Label {
-                    text: qsTr("and save it when something good happens")
-                    color: "#8b8b93"
-                    enabled: replayBox.checked
-                }
-            }
 
-            Label { text: qsTr("Save to") }
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.maximumWidth: 640
-                TextField {
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Where recordings are saved")
-                    id: folderField
+                Label { text: qsTr("When I stop") }
+                CheckBox { id: addToTimelineBox; text: qsTr("Add the recording to the end of the timeline"); checked: true; ToolTip.visible: hovered; ToolTip.text: qsTr("Put the recording at the end of the timeline when you stop, ready to edit") }
+
+                Label { text: qsTr("Save to") }
+                RowLayout {
                     Layout.fillWidth: true
-                    // Shown with the system's separators (C:\Users\...); either kind works when typed.
-                    text: Qt.platform.os === "windows" ? rec.outputFolder.replace(/\//g, "\\") : rec.outputFolder
-                    onEditingFinished: rec.outputFolder = text
-                }
-                Button {
-                    icon.source: Ui.icon("folder")
-                    icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
-                    display: AbstractButton.TextBesideIcon
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Pick the folder recordings are saved to")
-                    text: qsTr("Browse…")
-                    onClicked: folderDialog.open()
-                }
-                ComboBox {
-                    id: formatBox
-                    model: ["mkv", "mp4"]
-                    implicitWidth: 90
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("mkv keeps each microphone's name on its track; mp4 plays in more apps. Both survive a crash mid-recording.")
-                }
-                FolderDialog {
-                    id: folderDialog
-                    title: qsTr("Choose where recordings are saved")
-                    currentFolder: "file:///" + rec.outputFolder
-                    onAccepted: {
-                        // A file URL: file:///C:/... on Windows, file:///home/... elsewhere.
-                        const url = selectedFolder.toString()
-                        rec.outputFolder = decodeURIComponent(url.replace(/^file:\/\/\/(?=[A-Za-z]:)/, "").replace(/^file:\/\//, ""))
+                    Layout.maximumWidth: 640
+                    TextField {
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Where recordings are saved")
+                        id: folderField
+                        Layout.fillWidth: true
+                        // Shown with the system's separators (C:\Users\...); either kind works when typed.
+                        text: Qt.platform.os === "windows" ? rec.outputFolder.replace(/\//g, "\\") : rec.outputFolder
+                        onEditingFinished: rec.outputFolder = text
+                    }
+                    Button {
+                        icon.source: Ui.icon("folder")
+                        icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                        display: AbstractButton.TextBesideIcon
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Pick the folder recordings are saved to")
+                        text: qsTr("Browse…")
+                        onClicked: folderDialog.open()
+                    }
+                    ComboBox {
+                        id: formatBox
+                        model: ["mkv", "mp4"]
+                        implicitWidth: 90
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("mkv keeps each microphone's name on its track; mp4 plays in more apps. Both survive a crash mid-recording.")
+                    }
+                    FolderDialog {
+                        id: folderDialog
+                        title: qsTr("Choose where recordings are saved")
+                        currentFolder: "file:///" + rec.outputFolder
+                        onAccepted: {
+                            // A file URL: file:///C:/... on Windows, file:///home/... elsewhere.
+                            const url = selectedFolder.toString()
+                            rec.outputFolder = decodeURIComponent(url.replace(/^file:\/\/\/(?=[A-Za-z]:)/, "").replace(/^file:\/\//, ""))
+                        }
                     }
                 }
             }
-        }
-        }
 
-        RowLayout {
-            spacing: 16
-            Button {
-                ToolTip.visible: hovered
-                ToolTip.text: rec.recording ? qsTr("Stop recording (Ctrl+Shift+R from any app)") : replayBox.checked ? qsTr("Start keeping the last stretch in memory; Save replay keeps it") : qsTr("Start recording (Ctrl+Shift+R from any app)")
-                // Idle it sits on the blue highlight, so the record circle carries its own white ring.
-                icon.source: Ui.icon(rec.recording || rec.saving ? "stop" : "record-lit")
-                icon.color: !enabled ? Ui.iconDisabledColor : rec.recording ? Ui.stopColor : "transparent"
-                display: AbstractButton.TextBesideIcon
-                id: recordButton
-                text: rec.saving ? qsTr("Saving…") : rec.recording ? qsTr("Stop")
-                      : replayBox.checked ? qsTr("Start replay") : qsTr("Record")
-                enabled: !rec.saving
-                highlighted: !rec.recording
-                font.pixelSize: 18
-                implicitWidth: 140
-                implicitHeight: 48
-                onClicked: page.toggle()
+            ColumnLayout {
+                id: peripheralsColumn
+                objectName: "peripheralsColumn"
+                Layout.alignment: Qt.AlignTop
+                Layout.fillWidth: true
+                spacing: 8
+
+                SectionHeader {
+                    first: true
+                    text: qsTr("Peripherals")
+                    // One Refresh for both lists, at the heading's far right.
+                    Button {
+                        icon.source: Ui.icon("refresh")
+                        icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                        display: AbstractButton.TextBesideIcon
+                        objectName: "refreshDevices"
+                        text: qsTr("Refresh")
+                        flat: true
+                        enabled: !rec.recording
+                        onClicked: rec.refresh()
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Look again for microphones and webcams (and displays and windows), after plugging one in")
+                    }
+                }
+
+                RowLayout {
+                    Layout.columnSpan: 2
+                    Layout.fillWidth: true
+                    spacing: 32
+                    ColumnLayout {
+                        objectName: "microphoneColumn"
+                        Layout.alignment: Qt.AlignTop
+                        spacing: 0
+                        Label { text: qsTr("Audio Sources"); color: "#a1a1aa"; Layout.bottomMargin: 4 }
+                        // Ten at most in view; more scroll, so a long list does not make the window tall.
+                        ScrollView {
+                            id: micScroll
+                            objectName: "microphoneList"
+                            readonly property real rowHeight: micColumn.children.length > 1 ? micColumn.children[0].implicitHeight : 35
+                            Layout.preferredWidth: micColumn.implicitWidth + (micRepeater.count > 10 ? effectiveScrollBarWidth + 8 : 0)
+                            Layout.preferredHeight: Math.min(micRepeater.count, 10) * rowHeight
+                            visible: micRepeater.count > 0
+                            contentWidth: micColumn.implicitWidth
+                            contentHeight: micColumn.implicitHeight
+                            clip: true
+                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                            Column {
+                                id: micColumn
+                                Repeater {
+                                    id: micRepeater
+                                    // A to Z by name.
+                                    model: rec.microphones.slice().sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base", numeric: true }))
+                                    CheckBox {
+                                        required property var modelData
+                                        property string deviceId: modelData.id
+                                        text: modelData.label
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: qsTr("Record this microphone, on a track of its own so you can fix or mute it later")
+                                        // The ones chosen last time; the default microphone before anything was chosen.
+                                        checked: saved.microphones === "" ? modelData.isDefault : saved.microphones.split(",").indexOf(modelData.id) >= 0
+                                        onCheckedChanged: page.sourcesRev++
+                                        Component.onCompleted: Qt.callLater(() => page.sourcesRev++)
+                                        Component.onDestruction: Qt.callLater(() => page.sourcesRev++)
+                                    }
+                                }
+                            }
+                        }
+                        Label { visible: rec.microphones.length === 0; text: qsTr("No microphones found"); color: "#8a8a90" }
+                    }
+                    ColumnLayout {
+                        objectName: "webcamColumn"
+                        Layout.alignment: Qt.AlignTop
+                        spacing: 0
+                        Label { text: qsTr("Webcams"); color: "#a1a1aa"; Layout.bottomMargin: 4 }
+                        Repeater {
+                            id: cameraRepeater
+                            model: rec.cameras
+                            CheckBox {
+                                required property var modelData
+                                property string deviceId: modelData.id
+                                objectName: "camera_" + index
+                                required property int index
+                                text: modelData.label
+                                enabled: !rec.recording
+                                ToolTip.visible: hovered
+                                ToolTip.text: qsTr("Record this webcam with the screen, in the same file; each webcam goes on a track of its own when edited")
+                                // The ones chosen last time, while they are plugged in.
+                                checked: page.cameraWasChosen(modelData)
+                                onCheckedChanged: { page.countCameras(); page.sourcesRev++ }
+                                Component.onCompleted: Qt.callLater(() => { page.countCameras(); page.sourcesRev++ })
+                                Component.onDestruction: Qt.callLater(() => { page.countCameras(); page.sourcesRev++ })
+                            }
+                        }
+                        Label { visible: rec.cameras.length === 0; text: qsTr("No webcams found"); color: "#8a8a90" }
+                        Label {
+                            visible: page.selectedCameraCount > 1
+                            Layout.maximumWidth: 360
+                            wrapMode: Text.Wrap
+                            text: qsTr("Several webcams on one USB port or hub may not have the bandwidth to run together. One that cannot start is left out, and the rest still record.")
+                            color: "#8a8a90"
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                }
             }
-            Button {
-                objectName: "pauseButton"
-                icon.source: Ui.icon(rec.paused ? "record" : "pause")
-                icon.color: !enabled ? Ui.iconDisabledColor : rec.paused ? Ui.stopColor : Ui.iconColor
-                display: AbstractButton.TextBesideIcon
-                text: rec.paused ? qsTr("Go on") : qsTr("Pause")
-                visible: rec.recording && !rec.replay
-                enabled: !rec.saving
-                font.pixelSize: 18
-                implicitHeight: 48
-                ToolTip.visible: hovered
-                ToolTip.text: rec.paused ? qsTr("Go on recording") : qsTr("Hold the recording still; the file plays straight through the pause")
-                onClicked: rec.paused ? rec.resume() : rec.pause()
-            }
-            Label {
-                text: page.clock(rec.seconds)
-                font.pixelSize: 28
-                font.family: "monospace"
-                color: rec.paused ? "#f5b942" : rec.recording ? "#ff6b6b" : "#c8c8cc"
-                visible: rec.recording || rec.seconds > 0
-            }
-            Button {
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Save the last stretch as a recording and put it on the timeline (Ctrl+Shift+F9 from any app). Recording goes on")
-                icon.source: Ui.icon("save-replay")
-                icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
-                display: AbstractButton.TextBesideIcon
-                id: saveReplayButton
-                objectName: "saveReplayButton"
-                text: rec.savingReplay ? qsTr("Saving replay…") : qsTr("Save replay")
-                visible: rec.replay
-                enabled: rec.replay && !rec.savingReplay && !rec.saving
-                font.pixelSize: 18
-                implicitHeight: 48
-                onClicked: rec.saveReplay("button")
-            }
-            Button {
-                icon.source: Ui.icon("marker")
-                icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
-                display: AbstractButton.TextBesideIcon
-                id: markerButton
-                objectName: "markerButton"
-                text: rec.markers > 0 ? qsTr("Marker (%1)").arg(rec.markers) : qsTr("Marker")
-                visible: rec.recording && !rec.replay
-                enabled: !rec.saving
-                font.pixelSize: 18
-                implicitHeight: 48
-                ToolTip.visible: hovered
-                ToolTip.delay: 600
-                ToolTip.text: qsTr("Mark this moment (Ctrl+Shift+F8 from any app). Markers go on the timeline with the recording, so you can jump back to them.")
-                onClicked: rec.addMarker()
-            }
-            Label {
-                text: rec.recording && !rec.replay ? (markerHotkey.registered ? qsTr("Ctrl+Shift+F8 from any app marks this moment")
-                                                                              : qsTr("Ctrl+Shift+F8 marks this moment"))
-                      : rec.replay ? (replayHotkey.registered ? qsTr("Ctrl+Shift+F9 from any app saves the replay")
-                                                            : qsTr("Ctrl+Shift+F9 saves the replay"))
-                                 : hotkey.registered ? qsTr("Ctrl+Shift+R from any app") : qsTr("Ctrl+Shift+R")
-                color: "#8b8b93"
-            }
-            Button {
-                icon.source: Ui.icon("preview")
-                icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
-                display: AbstractButton.TextBesideIcon
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Open the last recording on the Preview tab to edit it")
-                text: qsTr("Open in preview")
-                visible: !rec.recording && rec.lastFile !== ""
-                onClicked: page.openInPreview(rec.lastFile)
-            }
+        }
         }
 
         // Live tracks: frames written, frames dropped, and how loud each audio track has been.
@@ -735,10 +763,216 @@ Pane {
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
+            visible: text !== ""
             text: rec.message
             color: "#c8c8cc"
         }
-        Item { Layout.fillHeight: true; Layout.preferredHeight: 0 } // takes what the form does not need
+        // The Record strip: like the control deck, it shows what will be recorded and lets each source start on
+        // or off, with the choices for pressing Record beside it. While recording it is the deck: each source
+        // switches off and on with a click.
+        Rectangle {
+            id: strip
+            objectName: "recordStrip"
+            Layout.fillWidth: true
+            implicitHeight: stripFlow.implicitHeight + 24
+            radius: 10
+            color: "#1c1c20"
+            border.width: 1
+            border.color: rec.paused ? "#f5b942" : rec.recording ? "#7a2a2a" : "#3f3f46"
+
+            Flow {
+                id: stripFlow
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 12
+                spacing: 16
+
+                // The hotkey, then Record (or Stop, Pause, Marker, Save replay) and the clock, in line with the buttons beside them.
+                ColumnLayout {
+                    spacing: 6
+                    Label {
+                        text: rec.recording && !rec.replay ? (markerHotkey.registered ? qsTr("Ctrl+Shift+F8 from any app marks this moment")
+                                                                                      : qsTr("Ctrl+Shift+F8 marks this moment"))
+                              : rec.replay ? (replayHotkey.registered ? qsTr("Ctrl+Shift+F9 from any app saves the replay")
+                                                                    : qsTr("Ctrl+Shift+F9 saves the replay"))
+                                         : hotkey.registered ? qsTr("Ctrl+Shift+R from any app") : qsTr("Ctrl+Shift+R")
+                        color: "#8b8b93"
+                        font.pixelSize: 12
+                    }
+                    RowLayout {
+                        spacing: 12
+                        Button {
+                            ToolTip.visible: hovered
+                            ToolTip.text: rec.recording ? qsTr("Stop recording (Ctrl+Shift+R from any app)") : replayBox.checked ? qsTr("Start keeping the last stretch in memory; Save replay keeps it") : qsTr("Start recording (Ctrl+Shift+R from any app)")
+                            // Idle it sits on the blue highlight, so the record circle carries its own white ring.
+                            icon.source: Ui.icon(rec.recording || rec.saving ? "stop" : "record-lit")
+                            icon.color: !enabled ? Ui.iconDisabledColor : rec.recording ? Ui.stopColor : "transparent"
+                            display: AbstractButton.TextBesideIcon
+                            id: recordButton
+                            text: rec.saving ? qsTr("Saving…") : rec.recording ? qsTr("Stop")
+                                  : replayBox.checked ? qsTr("Start replay") : qsTr("Record")
+                            enabled: !rec.saving
+                            highlighted: !rec.recording
+                            font.pixelSize: 18
+                            implicitWidth: 140
+                            implicitHeight: 48
+                            onClicked: page.toggle()
+                        }
+                        Button {
+                            objectName: "pauseButton"
+                            icon.source: Ui.icon(rec.paused ? "record" : "pause")
+                            icon.color: !enabled ? Ui.iconDisabledColor : rec.paused ? Ui.stopColor : Ui.iconColor
+                            display: AbstractButton.TextBesideIcon
+                            text: rec.paused ? qsTr("Go on") : qsTr("Pause")
+                            visible: rec.recording && !rec.replay
+                            enabled: !rec.saving
+                            font.pixelSize: 18
+                            implicitHeight: 48
+                            ToolTip.visible: hovered
+                            ToolTip.text: rec.paused ? qsTr("Go on recording") : qsTr("Hold the recording still; the file plays straight through the pause")
+                            onClicked: rec.paused ? rec.resume() : rec.pause()
+                        }
+                        Label {
+                            text: page.clock(rec.seconds)
+                            font.pixelSize: 28
+                            font.family: "monospace"
+                            color: rec.paused ? "#f5b942" : rec.recording ? "#ff6b6b" : "#c8c8cc"
+                            visible: rec.recording || rec.seconds > 0
+                        }
+                        Button {
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Save the last stretch as a recording and put it on the timeline (Ctrl+Shift+F9 from any app). Recording goes on")
+                            icon.source: Ui.icon("save-replay")
+                            icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                            display: AbstractButton.TextBesideIcon
+                            id: saveReplayButton
+                            objectName: "saveReplayButton"
+                            text: rec.savingReplay ? qsTr("Saving replay…") : qsTr("Save replay")
+                            visible: rec.replay
+                            enabled: rec.replay && !rec.savingReplay && !rec.saving
+                            font.pixelSize: 18
+                            implicitHeight: 48
+                            onClicked: rec.saveReplay("button")
+                        }
+                        Button {
+                            icon.source: Ui.icon("marker")
+                            icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                            display: AbstractButton.TextBesideIcon
+                            id: markerButton
+                            objectName: "markerButton"
+                            text: rec.markers > 0 ? qsTr("Marker (%1)").arg(rec.markers) : qsTr("Marker")
+                            visible: rec.recording && !rec.replay
+                            enabled: !rec.saving
+                            font.pixelSize: 18
+                            implicitHeight: 48
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 600
+                            ToolTip.text: qsTr("Mark this moment (Ctrl+Shift+F8 from any app). Markers go on the timeline with the recording, so you can jump back to them.")
+                            onClicked: rec.addMarker()
+                        }
+                    }
+                }
+
+                // One button for each source: before recording it says whether that source starts on or off;
+                // while recording it switches the source off and on, as on the control deck.
+                ColumnLayout {
+                    objectName: "stripSources"
+                    spacing: 6
+                    Label {
+                        text: rec.recording ? qsTr("Recording: click a source to switch it off or on")
+                                            : qsTr("Starts with: click a source to start it off")
+                        color: "#8b8b93"
+                        font.pixelSize: 12
+                    }
+                    RowLayout {
+                        spacing: 8
+                        Repeater {
+                            id: stripSources
+                            model: rec.recording ? rec.tracks.length : page.plannedSources.length
+                            SourceChip {
+                                required property int index
+                                readonly property var live: rec.recording ? rec.tracks[index] : null
+                                readonly property var plan: rec.recording ? null : page.plannedSources[index]
+                                objectName: "stripSource_" + index
+                                kind: live ? live.kind : plan ? plan.kind : ""
+                                name: live ? (live.kind === "screen" ? page.recordingScreenLabel
+                                              : live.kind === "system" ? qsTr("Computer audio") : live.title)
+                                           : plan ? plan.name : ""
+                                on: live ? live.on !== false : plan ? page.startOff[plan.key] !== true : true
+                                enabled: !rec.saving
+                                tip: rec.recording
+                                     ? (on ? qsTr("%1 is recording. Click to switch it off") : qsTr("%1 is off. Click to switch it on again")).arg(name)
+                                     : (on ? qsTr("%1 starts on. Click to start it off: it records black or silence until you switch it on")
+                                           : qsTr("%1 starts off, and records black or silence until you switch it on. Click to start it on")).arg(name)
+                                onClicked: {
+                                    if (live) rec.setTrackOn(index, !on)
+                                    else if (plan) page.setStartOff(plan.key, on)
+                                }
+                            }
+                        }
+                        Label {
+                            visible: stripSources.count === 0
+                            text: qsTr("Nothing to record: pick a screen source, a microphone or a webcam")
+                            color: "#ffb35c"
+                        }
+                    }
+                }
+
+                // The choices for pressing Record, folded in from the form.
+                ColumnLayout {
+                    objectName: "stripOptions"
+                    visible: !rec.recording && !rec.saving
+                    spacing: 6
+                    Label { text: qsTr("When I press Record"); color: "#8b8b93"; font.pixelSize: 12 }
+                    RowLayout {
+                        spacing: 8
+                        OptionChip {
+                            id: countdownBox
+                            objectName: "countdownBox"
+                            iconName: "history"
+                            text: qsTr("Count down")
+                            checked: true
+                            enabled: !replayBox.checked
+                            tip: replayBox.checked ? qsTr("Instant replay starts straight away: it keeps only the last stretch, so there is nothing to count down to")
+                                                   : qsTr("Count down 3, 2, 1 on screen before recording starts")
+                        }
+                        OptionChip {
+                            id: replayBox
+                            objectName: "replayBox"
+                            iconName: "clapperboard"
+                            text: qsTr("Instant replay")
+                            tip: qsTr("Record all session long without filling the disk: only the last stretch is kept, in memory. When something worth keeping happens, press Save replay or Ctrl+Shift+F9 and that stretch becomes a file of its own.")
+                        }
+                        ComboBox {
+                            id: replayLength
+                            objectName: "replayLength"
+                            visible: replayBox.checked
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("How much to keep: the last 15 seconds to 2 minutes, in memory")
+                            textRole: "text"
+                            valueRole: "value"
+                            model: [{ text: qsTr("last 15 s"), value: 15 }, { text: qsTr("last 30 s"), value: 30 },
+                                    { text: qsTr("last 1 min"), value: 60 }, { text: qsTr("last 2 min"), value: 120 }]
+                            currentIndex: 1
+                            implicitWidth: 120
+                        }
+                    }
+                }
+
+                Button {
+                    icon.source: Ui.icon("preview")
+                    icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                    display: AbstractButton.TextBesideIcon
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Open the last recording on the Preview tab to edit it")
+                    text: qsTr("Open in preview")
+                    visible: !rec.recording && rec.lastFile !== ""
+                    onClicked: page.openInPreview(rec.lastFile)
+                }
+            }
+        }
+
     }
 
     RecordMarks {
@@ -803,6 +1037,92 @@ Pane {
     }
     Shortcut { sequence: "Ctrl+Shift+F8"; enabled: rec.recording && !rec.replay && !markerHotkey.registered; onActivated: rec.addMarker() }
 
+    // A source on the Record strip, drawn as on the control deck: lit when on, struck through when off.
+    component SourceChip: AbstractButton {
+        id: chip
+        property string kind
+        property string name
+        property bool on: true
+        property string tip
+        implicitWidth: Math.min(160, Math.max(72, chipLabel.implicitWidth + 16))
+        implicitHeight: 52
+        hoverEnabled: true
+        ToolTip.visible: hovered
+        ToolTip.delay: 400
+        ToolTip.text: tip
+        Accessible.name: name
+        Accessible.checkable: true
+        Accessible.checked: on
+        background: Rectangle {
+            radius: 7
+            color: !chip.on ? (chip.hovered ? "#2a2a30" : "#202024") : chip.hovered ? "#1f4f3a" : "#173d2d"
+            border.color: chip.on ? "#2f8f62" : "#3f3f46"
+        }
+        contentItem: ColumnLayout {
+            spacing: 2
+            Item {
+                Layout.alignment: Qt.AlignHCenter
+                implicitWidth: 22; implicitHeight: 22
+                IconLabel {
+                    anchors.centerIn: parent
+                    icon.source: Ui.icon(chip.kind === "screen" ? "monitor" : chip.kind === "webcam" ? "webcam" : chip.kind === "system" ? "sound-on" : "mic")
+                    icon.color: chip.on ? "#86efac" : "#71717a"
+                    icon.width: 22
+                    icon.height: 22
+                    display: AbstractButton.IconOnly
+                }
+                Rectangle { visible: !chip.on; anchors.centerIn: parent; width: 28; height: 2; radius: 1; rotation: -40; color: "#ef4444" }
+            }
+            Label {
+                id: chipLabel
+                Layout.alignment: Qt.AlignHCenter
+                Layout.maximumWidth: 144
+                text: chip.name
+                elide: Text.ElideRight
+                font.pixelSize: 11
+                color: chip.on ? "#e4e4e7" : "#71717a"
+            }
+        }
+    }
+
+    // An on/off choice on the Record strip, in the same style as the sources.
+    component OptionChip: AbstractButton {
+        id: option
+        property string iconName
+        property string tip
+        checkable: true
+        implicitWidth: Math.max(72, optionLabel.implicitWidth + 16)
+        implicitHeight: 52
+        hoverEnabled: true
+        opacity: enabled ? 1 : 0.5
+        ToolTip.visible: hovered
+        ToolTip.delay: 400
+        ToolTip.text: tip
+        background: Rectangle {
+            radius: 7
+            color: option.checked ? (option.hovered ? "#1e3a5f" : "#172f4d") : option.hovered ? "#2a2a30" : "#202024"
+            border.color: option.checked ? "#3b82f6" : "#3f3f46"
+        }
+        contentItem: ColumnLayout {
+            spacing: 2
+            IconLabel {
+                Layout.alignment: Qt.AlignHCenter
+                icon.source: Ui.icon(option.iconName)
+                icon.color: option.checked ? "#93c5fd" : "#a1a1aa"
+                icon.width: 22
+                icon.height: 22
+                display: AbstractButton.IconOnly
+            }
+            Label {
+                id: optionLabel
+                Layout.alignment: Qt.AlignHCenter
+                text: option.text
+                font.pixelSize: 11
+                color: option.checked ? "#e4e4e7" : "#a1a1aa"
+            }
+        }
+    }
+
     // A heading over a group of rows, across both columns, with room for buttons at its far right.
     component SectionHeader: Item {
         property alias text: heading.text
@@ -811,13 +1131,13 @@ Pane {
         Layout.columnSpan: 2
         Layout.fillWidth: true
         Layout.topMargin: first ? 0 : 10
-        implicitHeight: Math.max(heading.implicitHeight, tail.implicitHeight) + 5
+        // The same height with or without buttons, so headings side by side line up.
+        implicitHeight: 36
         Label {
             id: heading
             anchors.left: parent.left
-            anchors.verticalCenter: tail.children.length > 0 ? tail.verticalCenter : undefined
-            anchors.bottom: tail.children.length > 0 ? undefined : line.top
-            anchors.bottomMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: -3
             font.pixelSize: 15
             font.bold: true
             color: "#f4f4f5"
@@ -825,8 +1145,8 @@ Pane {
         Row {
             id: tail
             anchors.right: parent.right
-            anchors.bottom: line.top
+            anchors.verticalCenter: heading.verticalCenter
         }
-        Rectangle { id: line; anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: "#2e2e33" }
+        Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: "#2e2e33" }
     }
 }

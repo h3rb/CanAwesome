@@ -198,6 +198,7 @@ struct Session::Impl {
     std::vector<med::AudioTrackEncoder*> tracks;
     std::vector<std::string> trackKinds;
     std::unique_ptr<std::atomic<bool>[]> audioOn; // one for each audio track
+    std::unique_ptr<std::atomic<float>[]> audioGain; // one for each audio track: 1 as captured
     std::atomic<bool> screenOn{true};
     BlackFrame screenBlack;
     std::atomic<bool> paused{false};
@@ -395,16 +396,30 @@ void Session::start(const SessionOptions& options)
 
     d->audioOn = std::make_unique<std::atomic<bool>[]>(d->audio.size());
     for (std::size_t i = 0; i < d->audio.size(); ++i) d->audioOn[i] = true;
+    d->audioGain = std::make_unique<std::atomic<float>[]>(d->audio.size());
+    for (std::size_t i = 0; i < d->audio.size(); ++i) d->audioGain[i] = 1.0f;
 
     Impl* raw = d.get();
     try {
         for (std::size_t i = 0; i < d->audio.size(); ++i) {
             const int channels = std::max(1, d->audio[i]->format().channels);
-            d->audio[i]->start([raw, i, channels, track = d->tracks[i], zeros = std::vector<float>()](const cap::AudioPacket& p) mutable {
+            d->audio[i]->start([raw, i, channels, track = d->tracks[i], zeros = std::vector<float>(),
+                                scaled = std::vector<float>()](const cap::AudioPacket& p) mutable {
                 if (raw->options.onAudioPacket) raw->options.onAudioPacket(i, p);
                 if (raw->paused) return;
                 if (raw->audioOn[i]) {
-                    track->submit(p);
+                    const float gain = raw->audioGain[i].load();
+                    if (gain == 1.0f || p.samples == nullptr) {
+                        track->submit(p);
+                        return;
+                    }
+                    // Its volume turned up or down: scaled, and held to full scale so it cannot wrap.
+                    const std::size_t n = static_cast<std::size_t>(p.frames) * static_cast<std::size_t>(channels);
+                    scaled.resize(n);
+                    for (std::size_t k = 0; k < n; ++k) scaled[k] = std::clamp(p.samples[k] * gain, -1.0f, 1.0f);
+                    cap::AudioPacket louder = p;
+                    louder.samples = scaled.data();
+                    track->submit(louder);
                     return;
                 }
                 // Switched off: silence in its place, so the track keeps time with the rest.
@@ -535,6 +550,15 @@ bool Session::setTrackOn(std::size_t index, bool on)
     return false;
 }
 
+bool Session::setTrackVolume(std::size_t index, double volume)
+{
+    if (!d_->running || !d_->audioGain) return false;
+    const std::size_t first = (d_->screen ? 1 : 0) + d_->cameras.size();
+    if (index < first || index - first >= d_->audio.size()) return false;
+    d_->audioGain[index - first] = static_cast<float>(std::clamp(volume, 0.0, 2.0));
+    return true;
+}
+
 SessionStatus Session::status() const
 {
     SessionStatus s;
@@ -558,7 +582,8 @@ SessionStatus Session::status() const
     }
     for (std::size_t i = 0; i < d_->tracks.size(); ++i) {
         const auto t = d_->tracks[i]->stats();
-        s.tracks.push_back({t.title, d_->trackKinds[i], t.packets, t.queueDrops, t.peakDb, {}, d_->audioOn ? d_->audioOn[i].load() : true});
+        s.tracks.push_back({t.title, d_->trackKinds[i], t.packets, t.queueDrops, t.peakDb, {}, d_->audioOn ? d_->audioOn[i].load() : true,
+                            d_->audioGain ? static_cast<double>(d_->audioGain[i].load()) : 1.0});
         if (!t.error.empty() && s.error.empty()) s.error = t.title + ": " + t.error;
     }
     return s;

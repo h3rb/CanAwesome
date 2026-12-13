@@ -29,6 +29,8 @@
 #include <QPixmap>
 #include <QSettings>
 #include <QSplashScreen>
+#include <algorithm>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -291,15 +293,25 @@ int main(int argc, char* argv[])
         }
         engine.rootContext()->setContextProperty(QStringLiteral("notices"), notices);
     }
-    const QRect savedPlace = rememberWindow ? canawesome::app::savedWindowGeometry() : QRect();
+    QRect savedPlace = rememberWindow ? canawesome::app::savedWindowGeometry() : QRect();
+    // Never bigger than the screen it opens on (1920 x 1080 at 150 % gives 1280 x 720 to lay out in), so the
+    // title bar and the Record button are always in reach; --size is left as asked, for tests.
+    const QScreen* opensOn = savedPlace.isValid() ? QGuiApplication::screenAt(savedPlace.center()) : nullptr;
+    if (opensOn == nullptr) opensOn = QGuiApplication::primaryScreen();
+    const QRect room = opensOn != nullptr ? opensOn->availableGeometry() : QRect(0, 0, 1280, 800);
+    const int frame = 40; // the title bar and borders, which the window's own size leaves out
     QVariantMap initial{
         {QStringLiteral("initialFiles"), parser.positionalArguments()},
         {QStringLiteral("hardware"), parser.value(hwOption)},
         {QStringLiteral("agentSocket"), parser.isSet(agentOption)},
-        {QStringLiteral("width"), size.value(0).toInt() > 0 ? size.value(0).toInt() : 1280},
-        {QStringLiteral("height"), size.value(1).toInt() > 0 ? size.value(1).toInt() : 800},
+        {QStringLiteral("width"), size.value(0).toInt() > 0 ? size.value(0).toInt() : (std::min)(1280, room.width() - 16)},
+        {QStringLiteral("height"), size.value(1).toInt() > 0 ? size.value(1).toInt() : (std::min)(800, room.height() - frame)},
     };
     if (savedPlace.isValid()) {
+        savedPlace.setWidth((std::min)(savedPlace.width(), room.width()));
+        savedPlace.setHeight((std::min)(savedPlace.height(), room.height() - frame));
+        savedPlace.moveLeft(std::clamp(savedPlace.x(), room.left(), room.right() - savedPlace.width() + 1));
+        savedPlace.moveTop(std::clamp(savedPlace.y(), room.top(), room.bottom() - savedPlace.height() + 1));
         initial.insert(QStringLiteral("x"), savedPlace.x());
         initial.insert(QStringLiteral("y"), savedPlace.y());
         initial.insert(QStringLiteral("width"), savedPlace.width());
@@ -641,6 +653,20 @@ int main(int argc, char* argv[])
             QMetaObject::invokeMethod(page, "begin", Q_ARG(QVariant, config));
             return rec->recording();
         };
+        // The same with the window kept open and the screen picked to start off, on the Record strip.
+        auto startOpen = [rec, page]() {
+            QVariantMap config{{QStringLiteral("target"), QStringLiteral("display")}, {QStringLiteral("fps"), 30},
+                               {QStringLiteral("format"), QStringLiteral("mkv")}};
+            page->setProperty("whileRecording", QStringLiteral("open"));
+            QMetaObject::invokeMethod(page, "setStartOff", Q_ARG(QVariant, QStringLiteral("screen")), Q_ARG(QVariant, true));
+            QMetaObject::invokeMethod(page, "begin", Q_ARG(QVariant, config));
+            QMetaObject::invokeMethod(page, "setStartOff", Q_ARG(QVariant, QStringLiteral("screen")), Q_ARG(QVariant, false));
+            return rec->recording();
+        };
+        auto grabMain = [main, folder, say](const char* name) {
+            auto* quick = qobject_cast<QQuickWindow*>(main);
+            return say(name, quick != nullptr && main->isVisible() && quick->grabWindow().save(folder.filePath(QString::fromLatin1(name))));
+        };
         auto start = [rec, project, deck](double replay) {
             QVariantList mics;
             for (const QVariant& m : rec->microphones())
@@ -662,8 +688,23 @@ int main(int argc, char* argv[])
         };
         auto stopped = [rec] { return !rec->recording() && !rec->saving(); };
         auto steps = std::make_shared<std::vector<Step>>(std::vector<Step>{
+            {1000, [startOpen, say] { return say("Record with the window kept open", startOpen()); }},
+            {1500, [rec, main, grabMain, say] {
+                 const QVariantList tracks = rec->tracks();
+                 return say("the window stays open", main->isVisible())
+                        && say("the screen started off", !tracks.isEmpty() && !tracks.constFirst().toMap().value(QStringLiteral("on")).toBool())
+                        && grabMain("strip-recording.png");
+             }},
+            {100, [rec, say] { rec->stop(); return say("stopped from the strip", true); }},
+            {3000, [stopped, say] { return say("closed", stopped()); }},
             {1000, [startOnPage, say] { return say("Record with the deck picked", startOnPage()); }},
             {1500, [grab, main, say] { return say("the deck replaces the window", !main->isVisible()) && grab("deck-recording.png"); }},
+            {100, [project, rec, say] {
+                 // The microphone, after the screen: turned down to half.
+                 return say("record.volume microphone half", project->run(QStringLiteral("record.volume"), {{QStringLiteral("index"), 1}, {QStringLiteral("volume"), 0.5}}).isValid())
+                        && say("its volume shows half", std::abs(rec->tracks().value(1).toMap().value(QStringLiteral("volume")).toDouble() - 0.5) < 0.01);
+             }},
+            {600, [grab] { return grab("deck-volume.png"); }},
             {100, [project, say] {
                  return say("record.track screen off", project->run(QStringLiteral("record.track"), {{QStringLiteral("index"), 0}, {QStringLiteral("on"), false}}).isValid());
              }},

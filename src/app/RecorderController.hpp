@@ -105,6 +105,8 @@ public:
     Q_INVOKABLE bool resume();
     // Switches the source of one of `tracks` off (silence or black from then on) or on again, mid-recording.
     Q_INVOKABLE bool setTrackOn(int index, bool on);
+    // An audio track's volume from now on: 0 silent, 1 as captured, 2 twice as loud.
+    Q_INVOKABLE bool setTrackVolume(int index, double volume);
     Q_INVOKABLE void recoverUnfinished();
     // Marks this moment of the recording, to find it again in the editor: saved next to the recording at
     // once (ProjectController::markersPathFor), and put on the timeline with the recording. Returns the

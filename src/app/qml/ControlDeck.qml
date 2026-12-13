@@ -197,8 +197,9 @@ Window {
                         readonly property string name: modelData.kind === "screen" ? deck.screenLabel
                                                       : modelData.kind === "system" ? qsTr("Computer audio") : modelData.title
                         enabled: deck.recorder.recording && !deck.recorder.saving
-                        implicitWidth: Math.min(150, Math.max(72, label.implicitWidth + 16))
-                        implicitHeight: 52
+                        readonly property bool audio: modelData.kind === "mic" || modelData.kind === "system"
+                        implicitWidth: Math.min(150, Math.max(audio ? 120 : 72, label.implicitWidth + 16))
+                        implicitHeight: audio ? 72 : 52
                         hoverEnabled: true
                         ToolTip.visible: hovered
                         ToolTip.delay: 400
@@ -247,6 +248,54 @@ Window {
                                 elide: Text.ElideRight
                                 font.pixelSize: 11
                                 color: source.on ? "#e4e4e7" : "#71717a"
+                            }
+                            // Its volume, from silent to twice as loud; the middle is as captured.
+                            Slider {
+                                id: volume
+                                objectName: "deckVolume_" + source.index
+                                visible: source.audio
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 18
+                                Layout.leftMargin: 8
+                                Layout.rightMargin: 8
+                                Layout.bottomMargin: 6
+                                from: 0
+                                to: 2
+                                stepSize: 0.05
+                                value: source.modelData.volume ?? 1
+                                enabled: source.on && source.enabled
+                                onMoved: deck.recorder.setTrackVolume(source.index, value)
+                                background: Rectangle {
+                                    x: volume.leftPadding
+                                    y: volume.topPadding + volume.availableHeight / 2 - height / 2
+                                    width: volume.availableWidth
+                                    height: 4
+                                    radius: 2
+                                    color: "#3f3f46"
+                                    Rectangle {
+                                        width: volume.visualPosition * parent.width
+                                        height: parent.height
+                                        radius: 2
+                                        color: volume.value > 1.001 ? "#f5b942" : "#4ade80"
+                                    }
+                                    // As captured.
+                                    Rectangle { x: parent.width / 2 - 1; y: -2; width: 2; height: 8; color: "#71717a" }
+                                }
+                                handle: Rectangle {
+                                    x: volume.leftPadding + volume.visualPosition * (volume.availableWidth - width)
+                                    y: volume.topPadding + volume.availableHeight / 2 - height / 2
+                                    width: 12
+                                    height: 12
+                                    radius: 6
+                                    color: volume.pressed ? "#ffffff" : "#e4e4e7"
+                                }
+                                ToolTip.visible: hovered || pressed
+                                ToolTip.delay: 300
+                                ToolTip.text: qsTr("%1 volume: %2 %. Double-click to set it back to 100 %").arg(source.name).arg(Math.round(value * 100))
+                                Accessible.name: qsTr("%1 volume").arg(source.name)
+                                TapHandler {
+                                    onDoubleTapped: { volume.value = 1; deck.recorder.setTrackVolume(source.index, 1) }
+                                }
                             }
                         }
                     }

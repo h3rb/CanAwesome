@@ -284,6 +284,14 @@ bool RecorderController::setTrackOn(int index, bool on)
     return true;
 }
 
+bool RecorderController::setTrackVolume(int index, double volume)
+{
+    if (!recording_ || saving_ || !session_ || index < 0) return false;
+    if (!session_->setTrackVolume(static_cast<std::size_t>(index), volume)) return false;
+    poll();
+    return true;
+}
+
 double RecorderController::addMarker()
 {
     if (!recording_ || saving_ || replay_ || !session_) return -1;
@@ -381,6 +389,21 @@ void RecorderController::setProject(ProjectController* project)
                 r.value = {{"paused", false}};
                 return r;
             });
+    bus.add({"record.volume",
+             "Turn one audio source up or down from now on (0 silent, 1 as captured, 2 twice as loud), by its "
+             "place in record.status tracks",
+             core::Json::parse(R"({"type":"object","properties":{
+                 "index":{"type":"integer","minimum":0},
+                 "volume":{"type":"number","minimum":0,"maximum":2}},
+                 "required":["index","volume"],"additionalProperties":false})"),
+             false},
+            [this](const core::Json& params) {
+                if (!setTrackVolume(params.at("index").get<int>(), params.at("volume").get<double>()))
+                    throw std::runtime_error("not recording, or not an audio track");
+                core::CommandResult r;
+                r.value = {{"index", params.at("index")}, {"volume", params.at("volume")}};
+                return r;
+            });
     bus.add({"record.track",
              "Switch one source off (it records silence or black) or on again mid-recording, by its place in "
              "record.status tracks",
@@ -405,7 +428,8 @@ void RecorderController::setProject(ProjectController* project)
                     const QVariantMap m = t.toMap();
                     tracks.push_back({{"title", m.value(QStringLiteral("title")).toString().toStdString()},
                                       {"kind", m.value(QStringLiteral("kind")).toString().toStdString()},
-                                      {"on", m.value(QStringLiteral("on")).toBool()}});
+                                      {"on", m.value(QStringLiteral("on")).toBool()},
+                                      {"volume", m.value(QStringLiteral("volume")).toDouble()}});
                 }
                 core::CommandResult r;
                 r.value = {{"recording", recording_},
@@ -439,7 +463,8 @@ void RecorderController::poll()
                                    {QStringLiteral("dropped"), static_cast<qulonglong>(t.dropped)},
                                    {QStringLiteral("peakDb"), t.peakDb},
                                    {QStringLiteral("problem"), QString::fromStdString(t.problem)},
-                                   {QStringLiteral("on"), t.on}});
+                                   {QStringLiteral("on"), t.on},
+                                   {QStringLiteral("volume"), t.volume}});
     }
     // A webcam that stopped mid-recording (unplugged, taken by another app): the rest records on.
     bool more = false;
