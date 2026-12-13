@@ -373,15 +373,14 @@ Pane {
             }
         }
 
-        // The settings scroll when the window is short (many audio devices make a long list); the Record
-        // row below them always stays in view. (The form inside keeps its old indentation.)
+        // The settings take the room above the Record strip, and scroll when the window is short (many
+        // audio devices make a long list); the strip stays at the bottom of the window, always in view. (The form inside keeps its old indentation.)
         ScrollView {
             id: formScroll
             objectName: "recorderForm"
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.preferredHeight: form.implicitHeight
-            Layout.maximumHeight: form.implicitHeight
             Layout.minimumHeight: Math.min(form.implicitHeight, 160)
             contentWidth: availableWidth
             contentHeight: form.implicitHeight
@@ -648,6 +647,38 @@ Pane {
         }
         }
 
+        // Live tracks: frames written, frames dropped, and how loud each audio track has been.
+        Repeater {
+            model: rec.tracks
+            RowLayout {
+                required property var modelData
+                Layout.fillWidth: true
+                spacing: 12
+                Label { text: modelData.kind; color: "#8a8a90"; Layout.preferredWidth: 60 }
+                Label { text: modelData.title; Layout.preferredWidth: 320; elide: Text.ElideRight }
+                Label {
+                    visible: modelData.kind === "screen" || modelData.kind === "webcam"
+                    text: modelData.problem ? qsTr("%1 frames, then stopped: %2").arg(modelData.frames).arg(modelData.problem)
+                                            : qsTr("%1 frames, %2 dropped").arg(modelData.frames).arg(modelData.dropped)
+                    color: modelData.problem || modelData.dropped > 0 ? "#ffb35c" : "#c8c8cc"
+                }
+                ProgressBar {
+                    visible: modelData.kind === "mic" || modelData.kind === "system"
+                    from: -60; to: 0
+                    value: Math.max(-60, modelData.peakDb)
+                    Layout.preferredWidth: 200
+                    Accessible.name: qsTr("Loudest so far")
+                }
+            }
+        }
+
+        Label {
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            visible: text !== ""
+            text: rec.message
+            color: "#c8c8cc"
+        }
         // The Record strip: like the control deck, it shows what will be recorded and lets each source start on
         // or off, with the choices for pressing Record beside it. While recording it is the deck: each source
         // switches off and on with a click.
@@ -897,38 +928,6 @@ Pane {
             }
         }
 
-        // Live tracks: frames written, frames dropped, and how loud each audio track has been.
-        Repeater {
-            model: rec.tracks
-            RowLayout {
-                required property var modelData
-                Layout.fillWidth: true
-                spacing: 12
-                Label { text: modelData.kind; color: "#8a8a90"; Layout.preferredWidth: 60 }
-                Label { text: modelData.title; Layout.preferredWidth: 320; elide: Text.ElideRight }
-                Label {
-                    visible: modelData.kind === "screen" || modelData.kind === "webcam"
-                    text: modelData.problem ? qsTr("%1 frames, then stopped: %2").arg(modelData.frames).arg(modelData.problem)
-                                            : qsTr("%1 frames, %2 dropped").arg(modelData.frames).arg(modelData.dropped)
-                    color: modelData.problem || modelData.dropped > 0 ? "#ffb35c" : "#c8c8cc"
-                }
-                ProgressBar {
-                    visible: modelData.kind === "mic" || modelData.kind === "system"
-                    from: -60; to: 0
-                    value: Math.max(-60, modelData.peakDb)
-                    Layout.preferredWidth: 200
-                    Accessible.name: qsTr("Loudest so far")
-                }
-            }
-        }
-
-        Label {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            text: rec.message
-            color: "#c8c8cc"
-        }
-        Item { Layout.fillHeight: true; Layout.preferredHeight: 0 } // takes what the form does not need
     }
 
     RecordMarks {
