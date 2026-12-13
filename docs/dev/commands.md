@@ -160,7 +160,10 @@ Clips on a track never overlap; a change that would overlap is refused and chang
 | `record.stop` | none | `{saving: true}`: returns at once while the file closes. Stopping an instant replay throws away what it kept |
 | `record.marker` | none | `{at, markers}`: marks this moment of the recording (`at`, seconds from its start) in `<recording>.markers.json`; `markers` is how many so far. Adding the recording to a project (`appendFile`, `addFiles`) puts them on the timeline. Refused when not recording or in instant replay |
 | `record.save-replay` | none | `{saving: true}`: writes the kept seconds to "Replay <date time>" in the output folder while recording goes on, from the screen's keyframe just before them; `record.status` gives the file as `lastFile` once it is written. Refused when not in instant replay or while a save runs |
-| `record.status` | none | `{recording, saving, replay, savingReplay, seconds, lastFile, message}` |
+| `record.pause` | none | `{paused: true}`: holds the recording still; nothing captured until `record.resume` goes in the file, which plays straight through the pause, and `seconds`, markers and the cursor track leave it out. Refused when not recording, already paused, or in instant replay |
+| `record.resume` | none | `{paused: false}`; refused when not paused |
+| `record.track` | `index` (place in `record.status`'s `tracks`), `on` | `{index, on}`: switches that source off (a microphone or computer audio records silence, the screen or a webcam black, so the track keeps time; off Windows a picture track holds its last frame instead) or on again. Refused when not recording or there is no such track |
+| `record.status` | none | `{recording, saving, paused, tracks: [{title, kind, on}], replay, replaysSaved, lastReplayTrigger, savingReplay, seconds, lastFile, warnings, message}`. `lastReplayTrigger` says what saved the last replay: `button`, `deck`, `hotkey` or `command` |
 
 When a recording closes without an error, the Record tab puts it at the end of the first video track (`ProjectController::appendFile`, one undo step), unless "Add the recording to the end of the timeline" is off. `canawesome --record SECONDS` starts and stops through these commands and checks that the recording landed on the timeline.
 

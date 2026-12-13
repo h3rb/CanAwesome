@@ -104,11 +104,13 @@ struct TrackStatus {
     std::uint64_t dropped = 0;  // video frames the encoder refused because it was behind
     double peakDb = -120;       // audio: loudest sample so far
     std::string problem;        // webcam: why it stopped sending pictures mid-recording (the rest goes on)
+    bool on = true;             // false: switched off with Session::setTrackOn
 };
 
 struct SessionStatus {
     bool recording = false;
-    double seconds = 0;
+    bool paused = false;
+    double seconds = 0;         // recorded so far, pauses left out
     std::vector<TrackStatus> tracks;
     std::string error; // the recording stopped by itself, and why
     // Webcams left out at the start or stopped since, and why; the recording goes on without them.
@@ -134,6 +136,15 @@ public:
     // written. Callable from any thread. Throws std::logic_error when not recording in replay mode,
     // std::runtime_error when the file cannot be written.
     double saveReplay(const std::string& path);
+    // Holds the recording still: nothing captured until resume() goes in the file, which plays straight
+    // through the pause; the cursor file and status().seconds leave it out too. Not in replay mode, which
+    // ignores it. Callable from any thread; pausing twice does nothing.
+    void pause();
+    void resume();
+    // Switches one source off or on again mid-recording, by its place in status().tracks. Off, a microphone
+    // or system audio records silence and a screen or webcam records black (Windows; elsewhere its track
+    // holds the last picture), so every track keeps time. False when there is no such track.
+    bool setTrackOn(std::size_t index, bool on);
     [[nodiscard]] SessionStatus status() const;
     // Valid after stop().
     [[nodiscard]] SessionReport report() const;

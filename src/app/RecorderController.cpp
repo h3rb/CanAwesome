@@ -157,6 +157,12 @@ bool RecorderController::start(const QVariantMap& config)
     for (const std::string& w : session_->status().warnings) warnings_.append(tr("Left out %1").arg(QString::fromStdString(w)));
     replay_ = replaySeconds > 0;
     replayFormat_ = format;
+    replayLength_ = replaySeconds;
+    replaysSaved_ = 0;
+    lastReplayAt_ = 0;
+    lastReplayTrigger_.clear();
+    emit replaySavingChanged();
+    paused_ = false;
     if (!replay_) {
         lastFile_ = path;
         emit lastFileChanged();
@@ -208,9 +214,10 @@ void RecorderController::finishStop()
     if (!failed && !lastFile_.isEmpty()) emit recordingFinished(lastFile_);
 }
 
-bool RecorderController::saveReplay()
+bool RecorderController::saveReplay(const QString& trigger)
 {
     if (!recording_ || saving_ || !replay_ || savingReplay_ || !session_) return false;
+    pendingTrigger_ = trigger.isEmpty() ? QStringLiteral("button") : trigger;
     if (replaySaver_.joinable()) replaySaver_.join();
     QDir().mkpath(outputFolder_);
     const QString path = QDir(outputFolder_).filePath(
@@ -243,8 +250,38 @@ void RecorderController::finishReplay(const QString& path, double seconds, const
     }
     lastFile_ = path;
     emit lastFileChanged();
+    ++replaysSaved_;
+    lastReplayAt_ = QDateTime::currentMSecsSinceEpoch();
+    lastReplayTrigger_ = pendingTrigger_;
+    emit replaySavingChanged();
     setMessage(tr("Saved the replay %1 (%2 s)").arg(QDir::toNativeSeparators(path)).arg(seconds, 0, 'f', 1));
     emit recordingFinished(path);
+}
+
+bool RecorderController::pause()
+{
+    if (!recording_ || saving_ || replay_ || paused_ || !session_) return false;
+    session_->pause();
+    poll();
+    setMessage(withWarnings(tr("Paused: nothing is recorded until you go on")));
+    return true;
+}
+
+bool RecorderController::resume()
+{
+    if (!recording_ || saving_ || !paused_ || !session_) return false;
+    session_->resume();
+    poll();
+    setMessage(withWarnings(recordingMessage_));
+    return true;
+}
+
+bool RecorderController::setTrackOn(int index, bool on)
+{
+    if (!recording_ || saving_ || !session_ || index < 0) return false;
+    if (!session_->setTrackOn(static_cast<std::size_t>(index), on)) return false;
+    poll();
+    return true;
 }
 
 double RecorderController::addMarker()
@@ -324,19 +361,60 @@ void RecorderController::setProject(ProjectController* project)
              core::Json::parse(R"({"type":"object","additionalProperties":false})"), false},
             [this](const core::Json&) {
                 if (!replay_) throw std::runtime_error("not recording an instant replay");
-                if (!saveReplay()) throw std::runtime_error("a replay is still being saved");
+                if (!saveReplay(QStringLiteral("command"))) throw std::runtime_error("a replay is still being saved");
                 core::CommandResult r;
                 r.value = {{"saving", true}};
+                return r;
+            });
+    bus.add({"record.pause", "Hold the recording still; the file plays straight through the pause (not in instant replay)",
+             core::Json::parse(R"({"type":"object","additionalProperties":false})"), false},
+            [this](const core::Json&) {
+                if (!pause()) throw std::runtime_error(paused_ ? "already paused" : "not recording, or recording an instant replay");
+                core::CommandResult r;
+                r.value = {{"paused", true}};
+                return r;
+            });
+    bus.add({"record.resume", "Go on recording after record.pause", core::Json::parse(R"({"type":"object","additionalProperties":false})"), false},
+            [this](const core::Json&) {
+                if (!resume()) throw std::runtime_error("not paused");
+                core::CommandResult r;
+                r.value = {{"paused", false}};
+                return r;
+            });
+    bus.add({"record.track",
+             "Switch one source off (it records silence or black) or on again mid-recording, by its place in "
+             "record.status tracks",
+             core::Json::parse(R"({"type":"object","properties":{
+                 "index":{"type":"integer","minimum":0},
+                 "on":{"type":"boolean"}},
+                 "required":["index","on"],"additionalProperties":false})"),
+             false},
+            [this](const core::Json& params) {
+                if (!setTrackOn(params.at("index").get<int>(), params.at("on").get<bool>()))
+                    throw std::runtime_error("not recording, or no such track");
+                core::CommandResult r;
+                r.value = {{"index", params.at("index")}, {"on", params.at("on")}};
                 return r;
             });
     bus.add({"record.status", "Recording status", core::Json::parse(R"({"type":"object","additionalProperties":false})"), false},
             [this](const core::Json&) {
                 core::Json warnings = core::Json::array();
                 for (const QString& w : warnings_) warnings.push_back(w.toStdString());
+                core::Json tracks = core::Json::array();
+                for (const QVariant& t : tracks_) {
+                    const QVariantMap m = t.toMap();
+                    tracks.push_back({{"title", m.value(QStringLiteral("title")).toString().toStdString()},
+                                      {"kind", m.value(QStringLiteral("kind")).toString().toStdString()},
+                                      {"on", m.value(QStringLiteral("on")).toBool()}});
+                }
                 core::CommandResult r;
                 r.value = {{"recording", recording_},
                            {"saving", saving_},
+                           {"paused", paused_},
+                           {"tracks", tracks},
                            {"replay", replay_},
+                           {"replaysSaved", replaysSaved_},
+                           {"lastReplayTrigger", lastReplayTrigger_.toStdString()},
                            {"savingReplay", savingReplay_},
                            {"seconds", seconds_},
                            {"lastFile", lastFile_.toStdString()},
@@ -352,6 +430,7 @@ void RecorderController::poll()
     if (!session_) return;
     const auto s = session_->status();
     seconds_ = s.seconds;
+    paused_ = s.paused;
     tracks_.clear();
     for (const auto& t : s.tracks) {
         tracks_.append(QVariantMap{{QStringLiteral("title"), QString::fromStdString(t.title)},
@@ -359,7 +438,8 @@ void RecorderController::poll()
                                    {QStringLiteral("frames"), static_cast<qulonglong>(t.frames)},
                                    {QStringLiteral("dropped"), static_cast<qulonglong>(t.dropped)},
                                    {QStringLiteral("peakDb"), t.peakDb},
-                                   {QStringLiteral("problem"), QString::fromStdString(t.problem)}});
+                                   {QStringLiteral("problem"), QString::fromStdString(t.problem)},
+                                   {QStringLiteral("on"), t.on}});
     }
     // A webcam that stopped mid-recording (unplugged, taken by another app): the rest records on.
     bool more = false;

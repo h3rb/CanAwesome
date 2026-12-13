@@ -12,6 +12,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <d3d11.h>
 #include <dwmapi.h>
 #endif
 
@@ -21,6 +22,7 @@
 #include <ctime>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 
 namespace canawesome::recorder {
@@ -36,7 +38,10 @@ fs::path markerFor(const fs::path& recording)
     return fs::path(recording.string() + ".recording");
 }
 
-void writeInput(const std::string& path, const std::vector<cap::InputEvent>& events, std::int64_t originNs, const cap::Rect& area)
+using Pauses = std::vector<std::pair<std::int64_t, std::int64_t>>; // [start, end) on the capture clock
+
+void writeInput(const std::string& path, const std::vector<cap::InputEvent>& events, std::int64_t originNs, const cap::Rect& area,
+                const Pauses& pauses)
 {
     std::ofstream f(path, std::ios::binary);
     // Same format as canawesome-cli capture --input: microseconds from the recording's origin.
@@ -44,7 +49,15 @@ void writeInput(const std::string& path, const std::vector<cap::InputEvent>& eve
       << ",\"height\":" << area.height << "}\n";
     static const char* kTypes[] = {"move", "down", "up", "wheel", "key", "pad"};
     for (const auto& e : events) {
-        f << "{\"t\":" << (e.timestampNs - originNs) / 1000 << ",\"e\":\"" << kTypes[static_cast<int>(e.type)] << "\",\"x\":" << e.x
+        // Recording time: paused stretches are not in the file, so events in them go and later ones move up.
+        std::int64_t held = 0;
+        bool inPause = false;
+        for (const auto& [from, to] : pauses) {
+            if (e.timestampNs >= to) held += to - from;
+            else if (e.timestampNs >= from) inPause = true;
+        }
+        if (inPause) continue;
+        f << "{\"t\":" << (e.timestampNs - originNs - held) / 1000 << ",\"e\":\"" << kTypes[static_cast<int>(e.type)] << "\",\"x\":" << e.x
           << ",\"y\":" << e.y;
         if (e.button && e.type != cap::InputEvent::Type::Pad) f << ",\"b\":" << e.button;
         if (e.wheelDelta) f << ",\"w\":" << e.wheelDelta;
@@ -61,12 +74,91 @@ struct VideoCounter {
     std::atomic<std::int64_t> lastNs{-1};
 };
 
+// A black picture to record in place of a source switched off mid-recording, made once on the source's own
+// device and the size of its frames. Windows only (D3D11 BGRA textures); elsewhere a source that is off sends
+// nothing, and the track holds its last picture until it is on again.
+class BlackFrame {
+public:
+    BlackFrame() = default;
+    BlackFrame(const BlackFrame&) = delete;
+    BlackFrame& operator=(const BlackFrame&) = delete;
+#ifdef _WIN32
+    ~BlackFrame()
+    {
+        if (texture_ != nullptr) texture_->Release();
+    }
+
+    // Called on the source's capture thread only.
+    std::optional<cap::VideoFrame> like(const cap::VideoFrame& f)
+    {
+        if (f.kind != cap::NativeKind::D3D11Texture || f.texture == nullptr || failed_) return std::nullopt;
+        auto* source = static_cast<ID3D11Texture2D*>(f.texture);
+        D3D11_TEXTURE2D_DESC desc{};
+        source->GetDesc(&desc);
+        if (texture_ == nullptr || desc.Width != width_ || desc.Height != height_) {
+            if (texture_ != nullptr) texture_->Release();
+            texture_ = nullptr;
+            if (!make(*source, desc)) {
+                failed_ = true;
+                return std::nullopt;
+            }
+        }
+        cap::VideoFrame black = f;
+        black.texture = texture_;
+        return black;
+    }
+
+private:
+    bool make(ID3D11Texture2D& source, const D3D11_TEXTURE2D_DESC& like)
+    {
+        if (like.Format != DXGI_FORMAT_B8G8R8A8_UNORM && like.Format != DXGI_FORMAT_B8G8R8X8_UNORM &&
+            like.Format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+            return false;
+        }
+        ID3D11Device* device = nullptr;
+        source.GetDevice(&device);
+        if (device == nullptr) return false;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = like.Width;
+        desc.Height = like.Height;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = like.Format;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        const std::vector<std::uint32_t> pixels(static_cast<std::size_t>(like.Width) * like.Height, 0xff000000u); // opaque black
+        D3D11_SUBRESOURCE_DATA data{};
+        data.pSysMem = pixels.data();
+        data.SysMemPitch = like.Width * 4;
+        const HRESULT hr = device->CreateTexture2D(&desc, &data, &texture_);
+        device->Release();
+        if (FAILED(hr)) {
+            texture_ = nullptr;
+            return false;
+        }
+        width_ = like.Width;
+        height_ = like.Height;
+        return true;
+    }
+
+    ID3D11Texture2D* texture_ = nullptr;
+    UINT width_ = 0;
+    UINT height_ = 0;
+    bool failed_ = false;
+#else
+    std::optional<cap::VideoFrame> like(const cap::VideoFrame&) { return std::nullopt; }
+#endif
+};
+
 struct Camera {
     std::unique_ptr<cap::CameraCapture> capture;
     std::string name; // the track's title, unique in the recording
     cap::CameraMode mode;
     med::VideoEncoder* encoder = nullptr;
     VideoCounter count;
+    std::atomic<bool> on{true}; // false: switched off mid-recording (Session::setTrackOn)
+    BlackFrame black;
 };
 
 // "Logitech C920", then "Logitech C920 2" for a second camera of the same model.
@@ -105,6 +197,13 @@ struct Session::Impl {
     std::vector<std::unique_ptr<cap::AudioCapture>> audio;
     std::vector<med::AudioTrackEncoder*> tracks;
     std::vector<std::string> trackKinds;
+    std::unique_ptr<std::atomic<bool>[]> audioOn; // one for each audio track
+    std::atomic<bool> screenOn{true};
+    BlackFrame screenBlack;
+    std::atomic<bool> paused{false};
+    std::int64_t pausedAtNs = -1;   // under mutex; -1 when not paused
+    std::int64_t pausedTotalNs = 0; // under mutex: every pause so far, the current one left out
+    Pauses pauses;                  // under mutex
     std::unique_ptr<cap::InputRecorder> input;
     std::int64_t originNs = 0;
     bool running = false;
@@ -294,23 +393,41 @@ void Session::start(const SessionOptions& options)
         marker << "recording started " << std::time(nullptr) << "\n";
     }
 
+    d->audioOn = std::make_unique<std::atomic<bool>[]>(d->audio.size());
+    for (std::size_t i = 0; i < d->audio.size(); ++i) d->audioOn[i] = true;
+
     Impl* raw = d.get();
     try {
         for (std::size_t i = 0; i < d->audio.size(); ++i) {
-            d->audio[i]->start([raw, i, track = d->tracks[i]](const cap::AudioPacket& p) {
+            const int channels = std::max(1, d->audio[i]->format().channels);
+            d->audio[i]->start([raw, i, channels, track = d->tracks[i], zeros = std::vector<float>()](const cap::AudioPacket& p) mutable {
                 if (raw->options.onAudioPacket) raw->options.onAudioPacket(i, p);
-                track->submit(p);
+                if (raw->paused) return;
+                if (raw->audioOn[i]) {
+                    track->submit(p);
+                    return;
+                }
+                // Switched off: silence in its place, so the track keeps time with the rest.
+                zeros.assign(static_cast<std::size_t>(p.frames) * static_cast<std::size_t>(channels), 0.0f);
+                cap::AudioPacket quiet = p;
+                quiet.samples = zeros.data();
+                track->submit(quiet);
             });
         }
         d->originNs = cap::monotonicNowNs();
         if (d->recording) d->recording->start(d->originNs);
         for (auto& c : d->cameras) {
             c->capture->start([raw, camera = c.get()](const cap::VideoFrame& f) {
-                if (f.timestampNs < raw->originNs) return;
+                if (f.timestampNs < raw->originNs || raw->paused) return;
                 std::int64_t none = -1;
                 camera->count.firstNs.compare_exchange_strong(none, f.timestampNs);
                 camera->count.lastNs = f.timestampNs;
-                if (camera->encoder == nullptr || camera->encoder->submit(f)) ++camera->count.frames;
+                std::optional<cap::VideoFrame> black;
+                if (!camera->on) {
+                    black = camera->black.like(f);
+                    if (!black) return;
+                }
+                if (camera->encoder == nullptr || camera->encoder->submit(black ? *black : f)) ++camera->count.frames;
                 else ++camera->count.dropped;
             });
         }
@@ -319,9 +436,14 @@ void Session::start(const SessionOptions& options)
                 std::lock_guard lock(raw->pacingMutex);
                 const bool keep = raw->pacing->accept(f.timestampNs);
                 if (raw->options.onScreenFrame) raw->options.onScreenFrame(f.timestampNs, keep);
-                if (!keep) return;
+                if (!keep || raw->paused) return;
+                std::optional<cap::VideoFrame> black;
+                if (!raw->screenOn) {
+                    black = raw->screenBlack.like(f);
+                    if (!black) return;
+                }
                 const std::int64_t t0 = cap::monotonicNowNs();
-                if (raw->screenEncoder == nullptr || raw->screenEncoder->submit(f)) ++raw->screenCount.frames;
+                if (raw->screenEncoder == nullptr || raw->screenEncoder->submit(black ? *black : f)) ++raw->screenCount.frames;
                 else ++raw->screenCount.dropped;
                 raw->submitMsTotal += static_cast<double>(cap::monotonicNowNs() - t0) / 1e6;
                 ++raw->submitCount;
@@ -345,11 +467,19 @@ void Session::stop()
     d_->stopAll();
     const std::int64_t endNs = cap::monotonicNowNs();
     d_->endNs = endNs;
-    if (d_->recording) d_->recording->finish(endNs);
+    {
+        std::lock_guard lock(d_->mutex);
+        if (d_->pausedAtNs >= 0) {
+            d_->pauses.emplace_back(d_->pausedAtNs, endNs);
+            d_->pausedTotalNs += endNs - d_->pausedAtNs;
+            d_->pausedAtNs = -1;
+        }
+    }
+    if (d_->recording) d_->recording->finish(endNs); // ends where a pause began
     if (d_->input) {
         d_->input->stop();
         const std::string inputPath = !d_->options.inputPath.empty() ? d_->options.inputPath : d_->options.path + ".input.jsonl";
-        writeInput(inputPath, d_->input->drain(), d_->originNs, d_->area);
+        writeInput(inputPath, d_->input->drain(), d_->originNs, d_->area, d_->pauses);
     }
     std::error_code ec;
     if (!d_->options.path.empty() && d_->options.replaySeconds <= 0) fs::remove(markerFor(d_->options.path), ec);
@@ -361,23 +491,74 @@ double Session::saveReplay(const std::string& path)
     return d_->recording->saveReplay(path);
 }
 
+void Session::pause()
+{
+    if (!d_->running || d_->options.replaySeconds > 0) return;
+    std::lock_guard lock(d_->mutex);
+    if (d_->pausedAtNs >= 0) return;
+    d_->pausedAtNs = cap::monotonicNowNs();
+    d_->paused = true;
+    if (d_->recording) d_->recording->pause(d_->pausedAtNs);
+}
+
+void Session::resume()
+{
+    std::lock_guard lock(d_->mutex);
+    if (d_->pausedAtNs < 0) return;
+    const std::int64_t now = cap::monotonicNowNs();
+    if (d_->recording) d_->recording->resume(now);
+    d_->pauses.emplace_back(d_->pausedAtNs, now);
+    d_->pausedTotalNs += now - d_->pausedAtNs;
+    d_->pausedAtNs = -1;
+    d_->paused = false;
+}
+
+bool Session::setTrackOn(std::size_t index, bool on)
+{
+    if (!d_->running) return false;
+    if (d_->screen) {
+        if (index == 0) {
+            d_->screenOn = on;
+            return true;
+        }
+        --index;
+    }
+    if (index < d_->cameras.size()) {
+        d_->cameras[index]->on = on;
+        return true;
+    }
+    index -= d_->cameras.size();
+    if (index < d_->audio.size()) {
+        d_->audioOn[index] = on;
+        return true;
+    }
+    return false;
+}
+
 SessionStatus Session::status() const
 {
     SessionStatus s;
     s.recording = d_->running;
-    if (d_->originNs > 0) s.seconds = static_cast<double>(cap::monotonicNowNs() - d_->originNs) / 1e9;
+    {
+        std::lock_guard lock(d_->mutex);
+        s.paused = d_->pausedAtNs >= 0;
+        if (d_->originNs > 0) {
+            const std::int64_t now = s.paused ? d_->pausedAtNs : d_->running ? cap::monotonicNowNs() : d_->endNs;
+            s.seconds = static_cast<double>(now - d_->originNs - d_->pausedTotalNs) / 1e9;
+        }
+    }
     if (d_->screen) {
-        s.tracks.push_back({"Screen", "screen", d_->screenCount.frames.load(), d_->screenCount.dropped.load(), -120, {}});
+        s.tracks.push_back({"Screen", "screen", d_->screenCount.frames.load(), d_->screenCount.dropped.load(), -120, {}, d_->screenOn});
     }
     s.warnings = d_->warnings;
     for (const auto& c : d_->cameras) {
         const std::string problem = c->capture->stats().error;
-        s.tracks.push_back({c->name, "webcam", c->count.frames.load(), c->count.dropped.load(), -120, problem});
+        s.tracks.push_back({c->name, "webcam", c->count.frames.load(), c->count.dropped.load(), -120, problem, c->on});
         if (!problem.empty()) s.warnings.push_back(c->name + " stopped: " + problem);
     }
     for (std::size_t i = 0; i < d_->tracks.size(); ++i) {
         const auto t = d_->tracks[i]->stats();
-        s.tracks.push_back({t.title, d_->trackKinds[i], t.packets, t.queueDrops, t.peakDb, {}});
+        s.tracks.push_back({t.title, d_->trackKinds[i], t.packets, t.queueDrops, t.peakDb, {}, d_->audioOn ? d_->audioOn[i].load() : true});
         if (!t.error.empty() && s.error.empty()) s.error = t.title + ": " + t.error;
     }
     return s;

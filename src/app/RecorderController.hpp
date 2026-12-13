@@ -38,6 +38,14 @@ class RecorderController : public QObject {
     Q_PROPERTY(bool replay READ replay NOTIFY recordingChanged)
     // True while saveReplay() writes its file.
     Q_PROPERTY(bool savingReplay READ savingReplay NOTIFY replaySavingChanged)
+    // Instant replay: how many seconds it keeps, the replays saved since it started, when the last one was
+    // saved (ms since the epoch, 0 for none yet) and what saved it: "button", "deck", "hotkey" or "command".
+    Q_PROPERTY(double replayLength READ replayLength NOTIFY recordingChanged)
+    Q_PROPERTY(int replaysSaved READ replaysSaved NOTIFY replaySavingChanged)
+    Q_PROPERTY(qint64 lastReplayAt READ lastReplayAt NOTIFY replaySavingChanged)
+    Q_PROPERTY(QString lastReplayTrigger READ lastReplayTrigger NOTIFY replaySavingChanged)
+    // Held still by pause(): nothing goes in the file until resume().
+    Q_PROPERTY(bool paused READ paused NOTIFY statusChanged)
     Q_PROPERTY(double seconds READ seconds NOTIFY statusChanged)
     Q_PROPERTY(QVariantList tracks READ tracks NOTIFY statusChanged)
     Q_PROPERTY(QString message READ message NOTIFY messageChanged)
@@ -63,6 +71,11 @@ public:
     bool saving() const { return saving_; }
     bool replay() const { return replay_; }
     bool savingReplay() const { return savingReplay_; }
+    double replayLength() const { return replayLength_; }
+    int replaysSaved() const { return replaysSaved_; }
+    qint64 lastReplayAt() const { return lastReplayAt_; }
+    QString lastReplayTrigger() const { return lastReplayTrigger_; }
+    bool paused() const { return paused_; }
     double seconds() const { return seconds_; }
     QVariantList tracks() const { return tracks_; }
     QString message() const { return message_; }
@@ -84,8 +97,14 @@ public:
     Q_INVOKABLE void stop();
     // Instant replay: writes the last seconds to "Replay <date time>" in the output folder, off the GUI
     // thread; recording goes on. recordingFinished fires with the file. False when not in replay mode or a
-    // save is still running.
-    Q_INVOKABLE bool saveReplay();
+    // save is still running. `trigger` says what asked for it, for lastReplayTrigger.
+    Q_INVOKABLE bool saveReplay(const QString& trigger = QString());
+    // Holds the recording still and goes on again; the file plays straight through the pause. Not in
+    // instant replay. False when there is nothing to pause or resume.
+    Q_INVOKABLE bool pause();
+    Q_INVOKABLE bool resume();
+    // Switches the source of one of `tracks` off (silence or black from then on) or on again, mid-recording.
+    Q_INVOKABLE bool setTrackOn(int index, bool on);
     Q_INVOKABLE void recoverUnfinished();
     // Marks this moment of the recording, to find it again in the editor: saved next to the recording at
     // once (ProjectController::markersPathFor), and put on the timeline with the recording. Returns the
@@ -124,6 +143,12 @@ private:
     std::thread stopper_;
     bool replay_ = false;
     bool savingReplay_ = false;
+    double replayLength_ = 0;
+    int replaysSaved_ = 0;
+    qint64 lastReplayAt_ = 0;
+    QString lastReplayTrigger_;
+    QString pendingTrigger_;
+    bool paused_ = false;
     QString replayFormat_;
     std::thread replaySaver_;
     double seconds_ = 0;

@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -264,4 +265,101 @@ TEST_CASE("a webcam that stops mid-recording is named without stopping the sessi
     CHECK(live.warnings[0] == "Webcam stopped: unplugged");
     CHECK(live.error.empty());
     session.stop();
+}
+
+namespace {
+
+// A screen that sends frames only when the test asks, 10 ms apart, so a test can act between them.
+class SteppedScreen : public cap::ScreenCapture {
+public:
+    [[nodiscard]] void* device() const override { return nullptr; }
+    cap::Rect prepare(const cap::CaptureOptions&) override { return {0, 0, 640, 360}; }
+    void start(const cap::CaptureOptions&, cap::FrameCallback onFrame) override { onFrame_ = std::move(onFrame); }
+    void stop() override {}
+    void send(int count)
+    {
+        for (int i = 0; i < count; ++i) {
+            cap::VideoFrame f;
+            f.timestampNs = t0_ + static_cast<std::int64_t>(next_) * 10'000'000;
+            f.index = next_++;
+            f.width = 640;
+            f.height = 360;
+            f.kind = cap::NativeKind::Memory;
+            f.crop = {0, 0, 640, 360};
+            onFrame_(f);
+        }
+    }
+
+private:
+    cap::FrameCallback onFrame_;
+    std::int64_t t0_ = cap::monotonicNowNs();
+    std::uint64_t next_ = 0;
+};
+
+rec::SessionOptions stepped(SteppedScreen*& screen)
+{
+    rec::SessionOptions o; // measure only
+    o.fps = 100;
+    o.sourceHz = 100;
+    o.recordInput = false;
+    o.screenSource = [&screen] {
+        auto s = std::make_unique<SteppedScreen>();
+        screen = s.get();
+        return s;
+    };
+    return o;
+}
+
+} // namespace
+
+TEST_CASE("a paused session keeps nothing until it goes on, and its clock leaves the pause out", "[recorder]")
+{
+    SteppedScreen* screen = nullptr;
+    rec::Session session;
+    session.start(stepped(screen));
+    REQUIRE(screen != nullptr);
+    screen->send(5);
+    CHECK(session.status().tracks.at(0).frames == 5);
+
+    session.pause();
+    session.pause(); // twice does nothing
+    screen->send(5);
+    const rec::SessionStatus held = session.status();
+    CHECK(held.paused);
+    CHECK(held.tracks.at(0).frames == 5);
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    CHECK(session.status().seconds == held.seconds); // the clock stands still while paused
+
+    session.resume();
+    CHECK_FALSE(session.status().paused);
+    screen->send(5);
+    CHECK(session.status().tracks.at(0).frames == 10);
+    CHECK(session.status().seconds >= held.seconds);
+    CHECK(session.status().seconds < held.seconds + 0.05); // the 60 ms pause is not counted
+    session.stop();
+}
+
+TEST_CASE("a source switched off mid-recording is shown off and records again when on", "[recorder]")
+{
+    SteppedScreen* screen = nullptr;
+    rec::Session session;
+    session.start(stepped(screen));
+    REQUIRE(screen != nullptr);
+    screen->send(3);
+    CHECK(session.status().tracks.at(0).on);
+
+    CHECK(session.setTrackOn(0, false));
+    screen->send(3);
+    const rec::SessionStatus off = session.status();
+    CHECK_FALSE(off.tracks.at(0).on);
+    // Memory frames have no black stand-in (that is the Windows GPU path), so nothing is recorded.
+    CHECK(off.tracks.at(0).frames == 3);
+
+    CHECK(session.setTrackOn(0, true));
+    screen->send(3);
+    CHECK(session.status().tracks.at(0).on);
+    CHECK(session.status().tracks.at(0).frames == 6);
+    CHECK_FALSE(session.setTrackOn(7, false)); // no such track
+    session.stop();
+    CHECK_FALSE(session.setTrackOn(0, false)); // not recording
 }
