@@ -30,6 +30,7 @@
 #include <QSettings>
 #include <QSplashScreen>
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -698,6 +699,12 @@ int main(int argc, char* argv[])
             {3000, [stopped, say] { return say("closed", stopped()); }},
             {1000, [startOnPage, say] { return say("Record with the deck picked", startOnPage()); }},
             {1500, [grab, main, say] { return say("the deck replaces the window", !main->isVisible()) && grab("deck-recording.png"); }},
+            {100, [project, rec, say] {
+                 // The microphone, after the screen: turned down to half.
+                 return say("record.volume microphone half", project->run(QStringLiteral("record.volume"), {{QStringLiteral("index"), 1}, {QStringLiteral("volume"), 0.5}}).isValid())
+                        && say("its volume shows half", std::abs(rec->tracks().value(1).toMap().value(QStringLiteral("volume")).toDouble() - 0.5) < 0.01);
+             }},
+            {600, [grab] { return grab("deck-volume.png"); }},
             {100, [project, say] {
                  return say("record.track screen off", project->run(QStringLiteral("record.track"), {{QStringLiteral("index"), 0}, {QStringLiteral("on"), false}}).isValid());
              }},

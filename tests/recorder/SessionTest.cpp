@@ -363,3 +363,16 @@ TEST_CASE("a source switched off mid-recording is shown off and records again wh
     session.stop();
     CHECK_FALSE(session.setTrackOn(0, false)); // not recording
 }
+
+TEST_CASE("only an audio track takes a volume, and only while recording", "[recorder]")
+{
+    SteppedScreen* screen = nullptr;
+    rec::Session session;
+    session.start(stepped(screen));
+    REQUIRE(screen != nullptr);
+    CHECK(session.status().tracks.at(0).volume == 1.0);
+    CHECK_FALSE(session.setTrackVolume(0, 0.5)); // the screen has no volume
+    CHECK_FALSE(session.setTrackVolume(3, 0.5)); // no such track
+    session.stop();
+    CHECK_FALSE(session.setTrackVolume(0, 0.5)); // not recording
+}

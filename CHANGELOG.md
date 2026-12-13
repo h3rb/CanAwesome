@@ -5,6 +5,7 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 ## [Unreleased]
 
 ### Added
+- A volume slider for each microphone and computer audio on the control deck, from silent to twice as loud (`record.volume` for agents).
 - The Record strip shows the screen, microphones, webcams and computer audio about to be recorded, like the control deck: click one to start it off, and while recording to switch it off and on. Count down, instant replay and what the window does while recording sit beside it, with a new **Keep this window open** choice, the default.
 
 - Regions can be anywhere on the desktop: drag on any display, across two or more, or larger than one. Each display records its own part, so nothing outside the main display comes out black.

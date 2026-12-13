@@ -105,6 +105,7 @@ struct TrackStatus {
     double peakDb = -120;       // audio: loudest sample so far
     std::string problem;        // webcam: why it stopped sending pictures mid-recording (the rest goes on)
     bool on = true;             // false: switched off with Session::setTrackOn
+    double volume = 1;          // audio: the gain set with Session::setTrackVolume (1 as captured)
 };
 
 struct SessionStatus {
@@ -145,6 +146,9 @@ public:
     // or system audio records silence and a screen or webcam records black (Windows; elsewhere its track
     // holds the last picture), so every track keeps time. False when there is no such track.
     bool setTrackOn(std::size_t index, bool on);
+    // Sets an audio track's volume from now on: 0 silent, 1 as captured, up to 2 (twice as loud). The index is
+    // as for setTrackOn. False when it is not an audio track or nothing is recording.
+    bool setTrackVolume(std::size_t index, double volume);
     [[nodiscard]] SessionStatus status() const;
     // Valid after stop().
     [[nodiscard]] SessionReport report() const;
