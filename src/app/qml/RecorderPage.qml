@@ -536,6 +536,52 @@ Pane {
                 Label { text: qsTr("Computer audio") }
                 CheckBox { id: systemAudio; text: qsTr("Record what the speakers play, on its own track"); ToolTip.visible: hovered; ToolTip.text: qsTr("Record what plays through the speakers, such as a game or a call, on a track of its own") }
 
+                Label { text: qsTr("While recording") }
+                // Exactly one of the three.
+                RowLayout {
+                    objectName: "whileRecordingChoices"
+                    spacing: 6
+                    ButtonGroup { id: whileGroup }
+                    Repeater {
+                        model: [{ mode: "open", text: qsTr("Keep this window open"), name: "openChoice",
+                                  tip: qsTr("Leave this window as it is while recording; this strip becomes the controls") },
+                                { mode: "deck", text: qsTr("Control deck"), name: "deckChoice",
+                                  tip: qsTr("Swap this window for a small one you can drag anywhere: switch each source off and on with a click, pause, or stop and edit. It stays out of the recording") },
+                                { mode: "minimize", text: qsTr("Minimize"), name: "minimizeChoice",
+                                  tip: qsTr("Get CanAwesome out of the way while recording. Ctrl+Shift+R or the notification-area icon stops it") }]
+                        AbstractButton {
+                            id: choice
+                            required property var modelData
+                            required property int index
+                            objectName: modelData.name
+                            text: modelData.text
+                            checkable: true
+                            checked: page.whileRecording === modelData.mode
+                            ButtonGroup.group: whileGroup
+                            hoverEnabled: true
+                            implicitHeight: 28
+                            implicitWidth: choiceLabel.implicitWidth + 20
+                            background: Rectangle {
+                                radius: 14
+                                color: choice.checked ? (choice.hovered ? "#1e3a5f" : "#172f4d") : choice.hovered ? "#2a2a30" : "#202024"
+                                border.color: choice.checked ? "#3b82f6" : "#3f3f46"
+                            }
+                            contentItem: Label {
+                                id: choiceLabel
+                                text: choice.text
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                font.pixelSize: 12
+                                color: choice.checked ? "#e4e4e7" : "#a1a1aa"
+                            }
+                            onClicked: page.pickWhileRecording(modelData.mode)
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 400
+                            ToolTip.text: modelData.tip
+                        }
+                    }
+                }
+
                 Label { text: qsTr("When I stop") }
                 CheckBox { id: addToTimelineBox; text: qsTr("Add the recording to the end of the timeline"); checked: true; ToolTip.visible: hovered; ToolTip.text: qsTr("Put the recording at the end of the timeline when you stop, ready to edit") }
 
@@ -614,7 +660,7 @@ Pane {
                         objectName: "microphoneColumn"
                         Layout.alignment: Qt.AlignTop
                         spacing: 0
-                        Label { text: qsTr("Microphones"); color: "#a1a1aa"; Layout.bottomMargin: 4 }
+                        Label { text: qsTr("Audio Sources"); color: "#a1a1aa"; Layout.bottomMargin: 4 }
                         // Ten at most in view; more scroll, so a long list does not make the window tall.
                         ScrollView {
                             id: micScroll
@@ -631,7 +677,8 @@ Pane {
                                 id: micColumn
                                 Repeater {
                                     id: micRepeater
-                                    model: rec.microphones
+                                    // A to Z by name.
+                                    model: rec.microphones.slice().sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base", numeric: true }))
                                     CheckBox {
                                         required property var modelData
                                         property string deviceId: modelData.id
@@ -741,9 +788,18 @@ Pane {
                 anchors.margins: 12
                 spacing: 16
 
-                // Record (or Stop, Pause, Marker, Save replay), the clock, and the hotkey under them.
+                // The hotkey, then Record (or Stop, Pause, Marker, Save replay) and the clock, in line with the buttons beside them.
                 ColumnLayout {
                     spacing: 6
+                    Label {
+                        text: rec.recording && !rec.replay ? (markerHotkey.registered ? qsTr("Ctrl+Shift+F8 from any app marks this moment")
+                                                                                      : qsTr("Ctrl+Shift+F8 marks this moment"))
+                              : rec.replay ? (replayHotkey.registered ? qsTr("Ctrl+Shift+F9 from any app saves the replay")
+                                                                    : qsTr("Ctrl+Shift+F9 saves the replay"))
+                                         : hotkey.registered ? qsTr("Ctrl+Shift+R from any app") : qsTr("Ctrl+Shift+R")
+                        color: "#8b8b93"
+                        font.pixelSize: 12
+                    }
                     RowLayout {
                         spacing: 12
                         Button {
@@ -815,14 +871,6 @@ Pane {
                             ToolTip.text: qsTr("Mark this moment (Ctrl+Shift+F8 from any app). Markers go on the timeline with the recording, so you can jump back to them.")
                             onClicked: rec.addMarker()
                         }
-                    }
-                    Label {
-                        text: rec.recording && !rec.replay ? (markerHotkey.registered ? qsTr("Ctrl+Shift+F8 from any app marks this moment")
-                                                                                      : qsTr("Ctrl+Shift+F8 marks this moment"))
-                              : rec.replay ? (replayHotkey.registered ? qsTr("Ctrl+Shift+F9 from any app saves the replay")
-                                                                    : qsTr("Ctrl+Shift+F9 saves the replay"))
-                                         : hotkey.registered ? qsTr("Ctrl+Shift+R from any app") : qsTr("Ctrl+Shift+R")
-                        color: "#8b8b93"
                     }
                 }
 
@@ -908,50 +956,6 @@ Pane {
                                     { text: qsTr("last 1 min"), value: 60 }, { text: qsTr("last 2 min"), value: 120 }]
                             currentIndex: 1
                             implicitWidth: 120
-                        }
-                    }
-                    // Exactly one of the three.
-                    RowLayout {
-                        spacing: 6
-                        Label { text: qsTr("While recording"); color: "#8b8b93"; font.pixelSize: 12; Layout.rightMargin: 4 }
-                        ButtonGroup { id: whileGroup }
-                        Repeater {
-                            model: [{ mode: "open", text: qsTr("Keep this window open"), name: "openChoice",
-                                      tip: qsTr("Leave this window as it is while recording; this strip becomes the controls") },
-                                    { mode: "deck", text: qsTr("Control deck"), name: "deckChoice",
-                                      tip: qsTr("Swap this window for a small one you can drag anywhere: switch each source off and on with a click, pause, or stop and edit. It stays out of the recording") },
-                                    { mode: "minimize", text: qsTr("Minimize"), name: "minimizeChoice",
-                                      tip: qsTr("Get CanAwesome out of the way while recording. Ctrl+Shift+R or the notification-area icon stops it") }]
-                            AbstractButton {
-                                id: choice
-                                required property var modelData
-                                required property int index
-                                objectName: modelData.name
-                                text: modelData.text
-                                checkable: true
-                                checked: page.whileRecording === modelData.mode
-                                ButtonGroup.group: whileGroup
-                                hoverEnabled: true
-                                implicitHeight: 28
-                                implicitWidth: choiceLabel.implicitWidth + 20
-                                background: Rectangle {
-                                    radius: 14
-                                    color: choice.checked ? (choice.hovered ? "#1e3a5f" : "#172f4d") : choice.hovered ? "#2a2a30" : "#202024"
-                                    border.color: choice.checked ? "#3b82f6" : "#3f3f46"
-                                }
-                                contentItem: Label {
-                                    id: choiceLabel
-                                    text: choice.text
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                    font.pixelSize: 12
-                                    color: choice.checked ? "#e4e4e7" : "#a1a1aa"
-                                }
-                                onClicked: page.pickWhileRecording(modelData.mode)
-                                ToolTip.visible: hovered
-                                ToolTip.delay: 400
-                                ToolTip.text: modelData.tip
-                            }
                         }
                     }
                 }
