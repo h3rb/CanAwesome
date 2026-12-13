@@ -360,6 +360,9 @@ Pane {
         if (spare > 1) {
             if (page.heightBeforeFit === 0) page.heightBeforeFit = w.height
             w.height = Math.round(w.height - spare)
+        } else if (spare < -1 && page.heightBeforeFit > 0) {
+            // Grown since (the live track list while recording): taller again, up to the height it had.
+            w.height = Math.round(Math.min(page.heightBeforeFit, w.height - spare))
         }
     }
     function unfitWindow() {
@@ -375,6 +378,7 @@ Pane {
     ColumnLayout {
         id: pageColumn
         anchors.fill: parent
+        onImplicitHeightChanged: if (page.heightBeforeFit > 0) Qt.callLater(page.fitWindow)
         spacing: 12
         enabled: true
 
@@ -816,7 +820,8 @@ Pane {
                             highlighted: !rec.recording
                             font.pixelSize: 18
                             implicitWidth: 140
-                            implicitHeight: 48
+                            implicitHeight: 52
+                            background: StripButtonBackground {}
                             onClicked: page.toggle()
                         }
                         Button {
@@ -828,7 +833,8 @@ Pane {
                             visible: rec.recording && !rec.replay
                             enabled: !rec.saving
                             font.pixelSize: 18
-                            implicitHeight: 48
+                            implicitHeight: 52
+                            background: StripButtonBackground {}
                             ToolTip.visible: hovered
                             ToolTip.text: rec.paused ? qsTr("Go on recording") : qsTr("Hold the recording still; the file plays straight through the pause")
                             onClicked: rec.paused ? rec.resume() : rec.pause()
@@ -852,7 +858,8 @@ Pane {
                             visible: rec.replay
                             enabled: rec.replay && !rec.savingReplay && !rec.saving
                             font.pixelSize: 18
-                            implicitHeight: 48
+                            implicitHeight: 52
+                            background: StripButtonBackground {}
                             onClicked: rec.saveReplay("button")
                         }
                         Button {
@@ -865,7 +872,8 @@ Pane {
                             visible: rec.recording && !rec.replay
                             enabled: !rec.saving
                             font.pixelSize: 18
-                            implicitHeight: 48
+                            implicitHeight: 52
+                            background: StripButtonBackground {}
                             ToolTip.visible: hovered
                             ToolTip.delay: 600
                             ToolTip.text: qsTr("Mark this moment (Ctrl+Shift+F8 from any app). Markers go on the timeline with the recording, so you can jump back to them.")
@@ -1083,6 +1091,17 @@ Pane {
                 color: chip.on ? "#e4e4e7" : "#71717a"
             }
         }
+    }
+
+    // The look of Record, Pause, Marker and Save replay on the Record strip: the same height and corners as
+    // the source buttons beside them. Record, highlighted, is blue.
+    component StripButtonBackground: Rectangle {
+        radius: 7
+        color: !parent ? "#202024"
+               : parent.highlighted ? (parent.down ? "#1d4ed8" : parent.hovered ? "#2563eb" : "#1e40af")
+               : parent.down ? "#34343b" : parent.hovered ? "#2a2a30" : "#202024"
+        border.color: parent && parent.highlighted ? "#3b82f6" : "#3f3f46"
+        opacity: parent && !parent.enabled ? 0.5 : 1
     }
 
     // An on/off choice on the Record strip, in the same style as the sources.
