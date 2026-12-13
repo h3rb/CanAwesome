@@ -12,9 +12,13 @@ QtObject {
     property Settings settings: Settings {
         category: "ui"
         property bool iconsOnly: false
+        // Read before Qt starts, too: NativeSplash.cpp (Windows) and main.cpp read ui/skipSplash themselves.
+        property bool skipSplash: false
     }
     readonly property bool iconsOnly: settings.iconsOnly
     function setIconsOnly(on) { settings.iconsOnly = on }
+    readonly property bool skipSplash: settings.skipSplash
+    function setSkipSplash(on) { settings.skipSplash = on; settings.sync() }
     // For a button that suits either: the icon alone, or the icon with its label beside it.
     readonly property int display: iconsOnly ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
     // Icons are one colour, tinted by icon.color; a "-lit" icon keeps its own colours, shown with icon.color "transparent".
