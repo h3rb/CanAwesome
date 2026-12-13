@@ -611,7 +611,9 @@ int main(int argc, char* argv[])
         auto* rec = root->findChild<canawesome::app::RecorderController*>(QStringLiteral("recorder"));
         auto* project = root->findChild<canawesome::app::ProjectController*>(QStringLiteral("project"));
         auto* deck = root->findChild<QQuickWindow*>(QStringLiteral("controlDeck"));
-        if (rec == nullptr || project == nullptr || deck == nullptr) return 1;
+        auto* page = root->findChild<QObject*>(QStringLiteral("recorderPage"));
+        auto* main = qobject_cast<QWindow*>(root);
+        if (rec == nullptr || project == nullptr || deck == nullptr || page == nullptr || main == nullptr) return 1;
         const QDir folder(parser.value(deckTestOption));
         QDir().mkpath(folder.absolutePath());
         // Each step runs `wait` ms after the one before it; a step returning false ends the test as failed.
@@ -626,6 +628,18 @@ int main(int argc, char* argv[])
         };
         auto grab = [deck, folder, say](const char* name) {
             return say(name, deck->isVisible() && deck->grabWindow().save(folder.filePath(QString::fromLatin1(name))));
+        };
+        // The recording as Record starts it with the deck picked: the deck takes the window's place.
+        auto startOnPage = [rec, page]() {
+            QVariantMap config{{QStringLiteral("target"), QStringLiteral("display")}, {QStringLiteral("fps"), 30},
+                               {QStringLiteral("systemAudio"), true}, {QStringLiteral("format"), QStringLiteral("mkv")}};
+            QVariantList mics;
+            for (const QVariant& m : rec->microphones())
+                if (m.toMap().value(QStringLiteral("isDefault")).toBool()) mics << m.toMap().value(QStringLiteral("id"));
+            config.insert(QStringLiteral("microphones"), mics);
+            page->setProperty("whileRecording", QStringLiteral("deck"));
+            QMetaObject::invokeMethod(page, "begin", Q_ARG(QVariant, config));
+            return rec->recording();
         };
         auto start = [rec, project, deck](double replay) {
             QVariantList mics;
@@ -648,8 +662,8 @@ int main(int argc, char* argv[])
         };
         auto stopped = [rec] { return !rec->recording() && !rec->saving(); };
         auto steps = std::make_shared<std::vector<Step>>(std::vector<Step>{
-            {1000, [start, say] { return say("record.start", start(0)); }},
-            {1500, [grab] { return grab("deck-recording.png"); }},
+            {1000, [startOnPage, say] { return say("Record with the deck picked", startOnPage()); }},
+            {1500, [grab, main, say] { return say("the deck replaces the window", !main->isVisible()) && grab("deck-recording.png"); }},
             {100, [project, say] {
                  return say("record.track screen off", project->run(QStringLiteral("record.track"), {{QStringLiteral("index"), 0}, {QStringLiteral("on"), false}}).isValid());
              }},
@@ -659,8 +673,11 @@ int main(int argc, char* argv[])
             {600, [grab] { return grab("deck-sources-off.png"); }},
             {100, [project, say] { return say("record.pause", project->run(QStringLiteral("record.pause")).isValid()); }},
             {600, [grab] { return grab("deck-paused.png"); }},
-            {100, [project, say] { return say("record.stop", project->run(QStringLiteral("record.stop")).isValid()); }},
-            {3000, [stopped, say] { return say("closed", stopped()); }},
+            {100, [page, say] { return say("Stop and edit", QMetaObject::invokeMethod(page, "stopAndEdit")); }},
+            {3000, [stopped, main, deck, project, say] {
+                 return say("closed", stopped()) && say("the window is back and the deck gone", main->isVisible() && !deck->isVisible())
+                        && say("the recording is on the timeline to edit", !project->clips().isEmpty());
+             }},
             {500, [start, say] { return say("record.start replay", start(15)); }},
             {800, [grab] { return grab("deck-replay.png"); }},
             {2500, [project, say] { return say("record.save-replay", project->run(QStringLiteral("record.save-replay")).isValid()); }},

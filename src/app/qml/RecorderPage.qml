@@ -163,10 +163,12 @@ Pane {
         target: rec
         function onRecordingChanged() {
             if (rec.recording) return
+            // The window comes back before the deck goes, so there is always a window showing.
+            if (page.minimizedForRecording) {
+                page.minimizedForRecording = false
+                page.showWindow()
+            }
             page.deckShown = false
-            if (!page.minimizedForRecording) return
-            page.minimizedForRecording = false
-            page.showWindow()
         }
     }
 
@@ -195,9 +197,11 @@ Pane {
             controlDeck.screenLabel = page.screenLabel()
             page.deckShown = true
         }
+        // The deck takes the window's place (gone from the taskbar too); minimize only shrinks it.
         if (page.whileRecording !== "") {
             page.minimizedForRecording = true
-            page.Window.window.showMinimized()
+            if (page.whileRecording === "deck") page.Window.window.hide()
+            else page.Window.window.showMinimized()
         }
     }
 
