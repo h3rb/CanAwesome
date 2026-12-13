@@ -929,7 +929,7 @@ ApplicationWindow {
                 text: qsTr("Preferences")
                 onClicked: preferencesDialog.open()
                 ToolTip.visible: hovered
-                ToolTip.text: qsTr("How CanAwesome looks: buttons with an icon and a label, or the icon alone")
+                ToolTip.text: qsTr("How CanAwesome looks and starts")
                 Dialog {
                     id: preferencesDialog
                     objectName: "preferencesDialog"
@@ -957,6 +957,15 @@ ApplicationWindow {
                             onToggled: if (checked) Ui.setIconsOnly(true)
                             ToolTip.visible: hovered
                             ToolTip.text: qsTr("Buttons show just their icon, so the toolbar fits in one row; hover over one to see what it does. Buttons that show a state, such as Agents: on, keep their label")
+                        }
+                        Label { text: qsTr("Startup"); font.bold: true; Layout.topMargin: 8 }
+                        CheckBox {
+                            objectName: "skipSplash"
+                            text: qsTr("Skip the splash screen")
+                            checked: Ui.skipSplash
+                            onToggled: Ui.setSkipSplash(checked)
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Start without the picture that shows while CanAwesome loads. Takes effect the next time CanAwesome starts")
                         }
                     }
                 }

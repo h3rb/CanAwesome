@@ -12,6 +12,7 @@
 #include "RecordTray.hpp"
 #include "RecorderController.hpp"
 #include "MarksTest.hpp"
+#include "NativeSplash.hpp"
 #include "SidebarTest.hpp"
 #include "StripTest.hpp"
 #include "WindowPlacement.hpp"
@@ -26,6 +27,7 @@
 #include <QElapsedTimer>
 #include <QScreen>
 #include <QPixmap>
+#include <QSettings>
 #include <QSplashScreen>
 #include <memory>
 #include <QApplication>
@@ -50,8 +52,21 @@
 
 int main(int argc, char* argv[])
 {
+#ifdef _WIN32
+    // The splash before anything else, Qt included: drawn with plain Win32 on its own thread, it names each
+    // library as it loads. The guard takes it down on every way out of main().
+    const bool splashing =
+        canawesome::app::splash::isPlainStart(argc, argv) && !canawesome::app::splash::skippedInPreferences();
+    if (splashing) canawesome::app::splash::start();
+    struct SplashGuard {
+        ~SplashGuard() { canawesome::app::splash::finish(); }
+    } splashGuard;
+#endif
     // QApplication (not QGuiApplication) for the tray icon's menu, which is a widget.
     QApplication app(argc, argv);
+#ifdef _WIN32
+    canawesome::app::splash::stage(L"Setting up", 20, 35);
+#endif
     const auto& info = canawesome::core::buildInfo();
     QGuiApplication::setApplicationName(QStringLiteral("CanAwesome"));
     // No organization name: Qt puts it in the data path (%APPDATA%\<organization>\CanAwesome), and the app's
@@ -228,9 +243,13 @@ int main(int argc, char* argv[])
     modes.removeAll(QStringLiteral("agent"));
     const bool rememberWindow = modes.isEmpty();
 
+#ifdef _WIN32
+    if (!rememberWindow) canawesome::app::splash::finish();
+    canawesome::app::splash::stage(L"Loading the interface", 35, 90);
+#else
     // The splash, up before the QML engine starts loading, until the main window draws its first frame.
     std::unique_ptr<QSplashScreen> splash;
-    if (rememberWindow) {
+    if (rememberWindow && !QSettings().value(QStringLiteral("ui/skipSplash"), false).toBool()) {
         QPixmap picture(QStringLiteral(":/splash/splash.jpg"));
         if (!picture.isNull()) {
             // Half the screen's width at most, sharp on high-DPI screens.
@@ -245,6 +264,7 @@ int main(int argc, char* argv[])
             QCoreApplication::processEvents(); // paint it now: the engine blocks the event loop while it loads
         }
     }
+#endif
 
     const QStringList size = parser.value(sizeOption).split(QLatin1Char('x'));
     canawesome::app::CrashReports crashReports; // outlives the engine that refers to it
@@ -288,20 +308,27 @@ int main(int argc, char* argv[])
             canawesome::app::trackWindowPlacement(main);
         }
     }
-    if (splash) {
+#ifdef _WIN32
+    const bool showingSplash = splashing && rememberWindow;
+    const auto closeSplash = [] { canawesome::app::splash::finish(); };
+    canawesome::app::splash::stage(L"Opening the editor", 90, 100);
+#else
+    const bool showingSplash = splash != nullptr;
+    const auto closeSplash = [&splash] { splash.reset(); };
+#endif
+    if (showingSplash) {
         // Gone once the main window has drawn, so there is never a moment with neither on screen.
         auto* main = engine.rootObjects().isEmpty() ? nullptr : qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
         if (main == nullptr) {
-            splash.reset();
+            closeSplash();
         } else {
-            QObject::connect(main, &QQuickWindow::frameSwapped, splash.get(), [&splash, main] {
-                if (!splash) return;
-                QTimer::singleShot(0, main, [&splash, main] {
-                    splash.reset();
+            QObject::connect(main, &QQuickWindow::frameSwapped, main, [closeSplash, main] {
+                QTimer::singleShot(0, main, [closeSplash, main] {
+                    closeSplash();
                     main->raise();
                     main->requestActivate();
                 });
-            }, Qt::QueuedConnection);
+            }, static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::SingleShotConnection));
         }
     }
 
