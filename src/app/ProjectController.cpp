@@ -44,6 +44,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 
+#include <algorithm>
 #include <cmath>
 #include <exception>
 #include <stdexcept>
@@ -1905,6 +1906,22 @@ bool ProjectController::addFiles(const QStringList& given)
 
 QString ProjectController::appendFile(const QString& given)
 {
+    return addRecording(given, -1, false);
+}
+
+QString ProjectController::placeRecording(const QString& given, const QString& where, double at)
+{
+    if (where == QStringLiteral("media")) {
+        const QStringList ids = stageFiles({given});
+        return ids.isEmpty() ? QString() : ids.constFirst();
+    }
+    if (where == QStringLiteral("start")) return addRecording(given, 0, true);
+    if (where == QStringLiteral("cursor")) return addRecording(given, (std::max)(0.0, at), true);
+    return addRecording(given, -1, false);
+}
+
+QString ProjectController::addRecording(const QString& given, double at, bool insert)
+{
     const QString path = QFileInfo(given).absoluteFilePath();
     Probe probe;
     try {
@@ -1915,6 +1932,9 @@ QString ProjectController::appendFile(const QString& given)
     }
     bus_.beginGroup("Add " + QFileInfo(path).fileName().toStdString());
     QString clipId;
+    // Room for it first, where something already plays there or later.
+    if (insert && at >= 0 && at < duration() && probe.seconds > 0)
+        run(QStringLiteral("timeline.insert"), {{QStringLiteral("at"), at}, {QStringLiteral("duration"), probe.seconds}});
     const QVariant media = run(QStringLiteral("media.add"), {{QStringLiteral("path"), path},
                                                              {QStringLiteral("duration"), probe.seconds},
                                                              {QStringLiteral("video"), probe.video},
@@ -1931,15 +1951,16 @@ QString ProjectController::appendFile(const QString& given)
         if (track.isEmpty()) {
             track = run(QStringLiteral("track.add"), {{QStringLiteral("name"), tr("Screen")}}).toMap().value(QStringLiteral("id")).toString();
         }
+        const double start = at >= 0 ? at : end;
         if (!track.isEmpty()) {
             clipId = run(QStringLiteral("clip.add"), clipParams(path, {{QStringLiteral("track"), track},
                                                                   {QStringLiteral("media"), media.toMap().value(QStringLiteral("id"))},
-                                                                  {QStringLiteral("start"), end}}))
+                                                                  {QStringLiteral("start"), start}}))
                          .toMap()
                          .value(QStringLiteral("id"))
                          .toString();
-            if (!clipId.isEmpty()) addRecordingMarkers(path, end, probe.seconds);
-            if (!clipId.isEmpty() && probe.video) addWebcams(path, track, end, probe.seconds);
+            if (!clipId.isEmpty()) addRecordingMarkers(path, start, probe.seconds);
+            if (!clipId.isEmpty() && probe.video) addWebcams(path, track, start, probe.seconds);
         }
     }
     bus_.endGroup();

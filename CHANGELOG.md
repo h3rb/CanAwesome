@@ -5,6 +5,7 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 ## [Unreleased]
 
 ### Added
+- **When I stop** on the Record tab is a choice: add the recording to the end of the timeline (the default) or the beginning, save it to the Collected Media only, or insert it at the cursor frame.
 - A volume slider for each microphone and computer audio on the control deck, from silent to twice as loud (`record.volume` for agents).
 - The Record strip shows the screen, microphones, webcams and computer audio about to be recorded, like the control deck: click one to start it off, and while recording to switch it off and on. Count down, instant replay and what the window does while recording sit beside it, with a new **Keep this window open** choice, the default.
 

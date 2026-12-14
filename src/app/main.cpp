@@ -723,6 +723,19 @@ int main(int argc, char* argv[])
                  return say("closed", stopped()) && say("the window is back and the deck gone", main->isVisible() && !deck->isVisible())
                         && say("the recording is on the timeline to edit", !project->clips().isEmpty());
              }},
+            {100, [project, rec, say] {
+                 // The other places "When I stop" can put a recording: the beginning (the rest moves later),
+                 // the cursor, and the Collected Media only.
+                 const double before = project->duration();
+                 const bool start = !project->placeRecording(rec->lastFile(), QStringLiteral("start")).isEmpty();
+                 const double afterStart = project->duration();
+                 const bool cursor = !project->placeRecording(rec->lastFile(), QStringLiteral("cursor"), 0.5).isEmpty();
+                 const double afterCursor = project->duration();
+                 const bool media = !project->placeRecording(rec->lastFile(), QStringLiteral("media")).isEmpty();
+                 return say("a recording at the beginning moves the rest later", start && afterStart > before + 0.5)
+                        && say("a recording at the cursor moves the rest later", cursor && afterCursor > afterStart + 0.5)
+                        && say("Collected Media leaves the timeline as it is", media && std::abs(project->duration() - afterCursor) < 0.01);
+             }},
             {500, [start, say] { return say("record.start replay", start(15)); }},
             {800, [grab] { return grab("deck-replay.png"); }},
             {2500, [project, say] { return say("record.save-replay", project->run(QStringLiteral("record.save-replay")).isValid()); }},
