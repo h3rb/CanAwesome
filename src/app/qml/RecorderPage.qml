@@ -16,6 +16,8 @@ Pane {
     property ProjectController project: null
     // The playhead on the Preview tab, in seconds: where "Insert at the cursor frame" puts a recording.
     property real cursorSeconds: 0
+    // Only the Record strip shows, and the window shrinks to it (the toggle at the strip's top right).
+    property bool collapsed: false
 
     padding: 16
     background: Rectangle { color: "#18181b" }
@@ -111,6 +113,8 @@ Pane {
         id: saved
         category: "recorder"
         property alias countdown: countdownBox.checked
+        property alias countdownSeconds: countdownSeconds.value
+        property alias collapsed: page.collapsed
         property bool minimize: false        // before the control deck: minimize while recording (read once)
         property string whileRecording: "unset" // "open", "deck" or "minimize"
         property string startOff: "{}" // the sources to start switched off, as a JSON object of keys
@@ -302,7 +306,6 @@ Pane {
             format: formatBox.currentText,
             replay: replayBox.checked ? replayLength.currentValue : 0
         }
-        // Instant replay keeps only the last seconds, so there is nothing to count down to.
         if (!countdownBox.checked) {
             page.begin(config)
             return
@@ -310,6 +313,7 @@ Pane {
         page.pendingConfig = config
         countdown.targetScreen = target === "none" ? page.Window.window.screen
                                                    : page.screenFor(rec.displays[Math.max(0, displayBox.currentIndex)])
+        countdown.seconds = countdownSeconds.value
         countdown.start()
     }
 
@@ -410,22 +414,69 @@ Pane {
         ScrollView {
             id: formScroll
             objectName: "recorderForm"
+            visible: !page.collapsed
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.preferredHeight: form.implicitHeight
             Layout.minimumHeight: Math.min(form.implicitHeight, 160)
             contentWidth: availableWidth
-            contentHeight: form.implicitHeight
+            contentHeight: form.height
             clip: true
         // What to record on the left (Screen Capture, then Recording), the peripherals on the right; one
         // above the other when the window is too narrow for both side by side.
         GridLayout {
             id: form
             width: formScroll.availableWidth
+            // At least the room above the strip, so the peripheral lists reach down to it.
+            height: Math.max(implicitHeight, formScroll.availableHeight)
             columns: page.wideForm ? 2 : 1
             columnSpacing: 40
             rowSpacing: 16
             enabled: !rec.recording
+
+            // Where recordings go, across the full width above both columns.
+            RowLayout {
+                objectName: "saveToRow"
+                Layout.columnSpan: page.wideForm ? 2 : 1
+                Layout.fillWidth: true
+                spacing: 16
+                Label { text: qsTr("Save to") }
+                TextField {
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Where recordings are saved")
+                    id: folderField
+                    Layout.fillWidth: true
+                    // Shown with the system's separators (C:\Users\...); either kind works when typed.
+                    text: Qt.platform.os === "windows" ? rec.outputFolder.replace(/\//g, "\\") : rec.outputFolder
+                    onEditingFinished: rec.outputFolder = text
+                }
+                Button {
+                    icon.source: Ui.icon("folder")
+                    icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                    display: AbstractButton.TextBesideIcon
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Pick the folder recordings are saved to")
+                    text: qsTr("Browse…")
+                    onClicked: folderDialog.open()
+                }
+                ComboBox {
+                    id: formatBox
+                    model: ["mkv", "mp4"]
+                    implicitWidth: 90
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("mkv keeps each microphone's name on its track; mp4 plays in more apps. Both survive a crash mid-recording.")
+                }
+                FolderDialog {
+                    id: folderDialog
+                    title: qsTr("Choose where recordings are saved")
+                    currentFolder: "file:///" + rec.outputFolder
+                    onAccepted: {
+                        // A file URL: file:///C:/... on Windows, file:///home/... elsewhere.
+                        const url = selectedFolder.toString()
+                        rec.outputFolder = decodeURIComponent(url.replace(/^file:\/\/\/(?=[A-Za-z]:)/, "").replace(/^file:\/\//, ""))
+                    }
+                }
+            }
 
             GridLayout {
                 id: settingsGrid
@@ -457,7 +508,7 @@ Pane {
                     // A region stays while it still touches the display chosen.
                     onActivated: if (!page.regionTouches(currentIndex)) page.region = []
                     Layout.fillWidth: true
-                    Layout.maximumWidth: 640
+                    Layout.maximumWidth: 360
                     model: rec.displays
                     textRole: "label"
                     Component.onCompleted: {
@@ -543,8 +594,30 @@ Pane {
                 Label { text: qsTr("Computer audio") }
                 CheckBox { id: systemAudio; text: qsTr("Record what the speakers play, on its own track"); ToolTip.visible: hovered; ToolTip.text: qsTr("Record what plays through the speakers, such as a game or a call, on a track of its own") }
 
-                Label { text: qsTr("When I press Record") }
-                CheckBox { id: countdownBox; objectName: "countdownBox"; text: qsTr("Count down 3, 2, 1"); checked: true; ToolTip.visible: hovered; ToolTip.text: qsTr("Count down 3, 2, 1 on screen before recording, or before instant replay starts keeping") }
+                Label { text: qsTr("Count down") }
+                RowLayout {
+                    CheckBox {
+                        id: countdownBox
+                        objectName: "countdownBox"
+                        text: qsTr("Count down Timer")
+                        checked: true
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Count down on screen before recording starts")
+                    }
+                    SpinBox {
+                        id: countdownSeconds
+                        objectName: "countdownSeconds"
+                        from: 1
+                        to: 10
+                        value: 3
+                        editable: true
+                        enabled: countdownBox.checked
+                        implicitWidth: 110
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("How many seconds to count down, 1 to 10")
+                    }
+                    Label { text: qsTr("seconds"); color: "#8b8b93"; enabled: countdownBox.checked }
+                }
 
                 Label { text: qsTr("Instant replay") }
                 RowLayout {
@@ -552,11 +625,12 @@ Pane {
                     CheckBox {
                         id: replayBox
                         objectName: "replayBox"
-                        text: qsTr("Keep only the last")
+                        text: qsTr("Instant Replay Mode")
                         ToolTip.visible: hovered
                         ToolTip.delay: 600
                         ToolTip.text: qsTr("Record all session long without filling the disk: only the last stretch is kept, in memory. When something worth keeping happens, press Save replay or Ctrl+Shift+F9 and that stretch becomes a file of its own.")
                     }
+                    Label { text: qsTr("keeps the last"); enabled: replayBox.checked }
                     ComboBox {
                         ToolTip.visible: hovered
                         ToolTip.text: qsTr("How much to keep: the last 15 seconds to 2 minutes, in memory")
@@ -569,13 +643,6 @@ Pane {
                                 { text: qsTr("1 minute"), value: 60 }, { text: qsTr("2 minutes"), value: 120 }]
                         currentIndex: 1
                         implicitWidth: 140
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        text: qsTr("and save it when something good happens")
-                        color: "#8b8b93"
-                        enabled: replayBox.checked
                     }
                 }
 
@@ -625,7 +692,7 @@ Pane {
                     }
                 }
 
-                Label { text: qsTr("When I stop") }
+                Label { text: replayBox.checked ? qsTr("Save Replay will") : qsTr("When I stop") }
                 ComboBox {
                     id: whenStoppedBox
                     objectName: "whenStoppedBox"
@@ -645,46 +712,6 @@ Pane {
                     ToolTip.text: qsTr("Where a finished recording goes. At the beginning or the cursor, what is already there moves later to make room; Collected Media keeps it off the timeline, ready to drag on")
                 }
 
-                Label { text: qsTr("Save to") }
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.maximumWidth: 640
-                    TextField {
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Where recordings are saved")
-                        id: folderField
-                        Layout.fillWidth: true
-                        // Shown with the system's separators (C:\Users\...); either kind works when typed.
-                        text: Qt.platform.os === "windows" ? rec.outputFolder.replace(/\//g, "\\") : rec.outputFolder
-                        onEditingFinished: rec.outputFolder = text
-                    }
-                    Button {
-                        icon.source: Ui.icon("folder")
-                        icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
-                        display: AbstractButton.TextBesideIcon
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Pick the folder recordings are saved to")
-                        text: qsTr("Browse…")
-                        onClicked: folderDialog.open()
-                    }
-                    ComboBox {
-                        id: formatBox
-                        model: ["mkv", "mp4"]
-                        implicitWidth: 90
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("mkv keeps each microphone's name on its track; mp4 plays in more apps. Both survive a crash mid-recording.")
-                    }
-                    FolderDialog {
-                        id: folderDialog
-                        title: qsTr("Choose where recordings are saved")
-                        currentFolder: "file:///" + rec.outputFolder
-                        onAccepted: {
-                            // A file URL: file:///C:/... on Windows, file:///home/... elsewhere.
-                            const url = selectedFolder.toString()
-                            rec.outputFolder = decodeURIComponent(url.replace(/^file:\/\/\/(?=[A-Za-z]:)/, "").replace(/^file:\/\//, ""))
-                        }
-                    }
-                }
             }
 
             ColumnLayout {
@@ -692,6 +719,7 @@ Pane {
                 objectName: "peripheralsColumn"
                 Layout.alignment: Qt.AlignTop
                 Layout.fillWidth: true
+                Layout.fillHeight: true
                 spacing: 8
 
                 SectionHeader {
@@ -715,19 +743,25 @@ Pane {
                 RowLayout {
                     Layout.columnSpan: 2
                     Layout.fillWidth: true
+                    Layout.fillHeight: true
                     spacing: 32
                     ColumnLayout {
                         objectName: "microphoneColumn"
                         Layout.alignment: Qt.AlignTop
+                        Layout.fillHeight: true
                         spacing: 0
                         Label { text: qsTr("Audio Sources"); color: "#a1a1aa"; Layout.bottomMargin: 4 }
-                        // Ten at most in view; more scroll, so a long list does not make the window tall.
+                        // The window is sized for ten at most; the list then fills down to the Record strip, and scrolls
+                        // when there are more than fit.
                         ScrollView {
                             id: micScroll
                             objectName: "microphoneList"
                             readonly property real rowHeight: micColumn.children.length > 1 ? micColumn.children[0].implicitHeight : 35
-                            Layout.preferredWidth: micColumn.implicitWidth + (micRepeater.count > 10 ? effectiveScrollBarWidth + 8 : 0)
+                            Layout.preferredWidth: micColumn.implicitWidth + (contentHeight > height + 1 ? effectiveScrollBarWidth + 8 : 0)
                             Layout.preferredHeight: Math.min(micRepeater.count, 10) * rowHeight
+                            Layout.minimumHeight: Math.min(micRepeater.count, 3) * rowHeight
+                            Layout.maximumHeight: micRepeater.count * rowHeight
+                            Layout.fillHeight: true
                             visible: micRepeater.count > 0
                             contentWidth: micColumn.implicitWidth
                             contentHeight: micColumn.implicitHeight
@@ -840,12 +874,28 @@ Pane {
             border.width: 1
             border.color: rec.paused ? "#f5b942" : rec.recording ? "#7a2a2a" : "#3f3f46"
 
+            // Folds the rest of the window away, or opens it out again.
+            ToolButton {
+                objectName: "collapseButton"
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: 4
+                icon.source: Ui.icon(page.collapsed ? "unfold" : "fold")
+                icon.color: Ui.iconColor
+                display: AbstractButton.IconOnly
+                Accessible.name: ToolTip.text
+                ToolTip.visible: hovered
+                ToolTip.text: page.collapsed ? qsTr("Show the rest of the window") : qsTr("Hide the rest of the window, leaving only this strip")
+                onClicked: page.collapsed = !page.collapsed
+            }
+
             Flow {
                 id: stripFlow
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.margins: 12
+                anchors.rightMargin: 44
                 spacing: 16
 
                 // The hotkey, then Record (or Stop, Pause, Marker, Save replay) and the clock, in line with the buttons beside them.
@@ -870,8 +920,7 @@ Pane {
                             icon.color: !enabled ? Ui.iconDisabledColor : rec.recording ? Ui.stopColor : "transparent"
                             display: AbstractButton.TextBesideIcon
                             id: recordButton
-                            text: rec.saving ? qsTr("Saving…") : rec.recording ? qsTr("Stop")
-                                  : replayBox.checked ? qsTr("Start Replay") : qsTr("Record")
+                            text: rec.saving ? qsTr("Saving…") : rec.recording ? qsTr("Stop") : qsTr("Record")
                             enabled: !rec.saving
                             highlighted: !rec.recording
                             font.pixelSize: 18
@@ -904,13 +953,13 @@ Pane {
                         }
                         Button {
                             ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Save the last stretch as a recording and put it on the timeline (Ctrl+Shift+F9 from any app). Recording goes on")
-                            icon.source: Ui.icon("save-replay")
+                            ToolTip.text: qsTr("Save the last stretch as a recording, placed as Save Replay will says (Ctrl+Shift+F9 from any app). Recording goes on, and you stay on this tab")
+                            icon.source: Ui.icon("clapperboard")
                             icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
                             display: AbstractButton.TextBesideIcon
                             id: saveReplayButton
                             objectName: "saveReplayButton"
-                            text: rec.savingReplay ? qsTr("Saving replay…") : qsTr("Save replay")
+                            text: rec.savingReplay ? qsTr("Saving replay…") : qsTr("Save Replay")
                             visible: rec.replay
                             enabled: rec.replay && !rec.savingReplay && !rec.saving
                             font.pixelSize: 18
