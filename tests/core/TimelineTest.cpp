@@ -1172,6 +1172,44 @@ TEST_CASE("a duplicate copies the clip after it, or where asked, and refuses to 
     CHECK(p.duration() == 23'000'000);
 }
 
+TEST_CASE("a clip from clip.get pastes back after it is deleted, with a new id and all it had", "[core][timeline]")
+{
+    Project p;
+    CommandBus bus;
+    addTimelineCommands(bus, p);
+    const auto m = bus.execute("media.add", {{"path", "screen.mkv"}, {"duration", 10.0}})["id"].get<std::string>();
+    const auto t = bus.execute("track.add", {{"name", "Screen"}})["id"].get<std::string>();
+    const auto c = bus.execute("clip.add", {{"track", t}, {"media", m}, {"start", 1.0}, {"in", 2.0}, {"duration", 3.0}})["id"].get<std::string>();
+    bus.execute("clip.set-audio", {{"clip", c}, {"volume", 0.5}});
+    const std::size_t steps = bus.undoCount();
+
+    const Json got = bus.execute("clip.get", {{"clip", c}});
+    CHECK(got["track"] == t);
+    CHECK(got["clip"]["id"] == c);
+    CHECK(bus.undoCount() == steps); // a query is not a step
+
+    bus.execute("clip.delete", {{"clip", c}});
+    CHECK(p.tracks[0].clips.empty());
+    const Json pasted = bus.execute("clip.paste", {{"clip", got["clip"]}, {"track", t}, {"start", 6.0}});
+    CHECK(bus.undoLabel() == "Paste clip");
+    REQUIRE(p.tracks[0].clips.size() == 1);
+    const Clip& d = p.tracks[0].clips[0];
+    CHECK(pasted["id"] == d.id);
+    CHECK(d.id != c);
+    CHECK(d.start == 6'000'000);
+    CHECK(d.in == 2'000'000);
+    CHECK(d.duration == 3'000'000);
+    CHECK(d.volume == Catch::Approx(0.5));
+
+    // Without a start it goes back where it was; on top of another clip it is refused.
+    bus.execute("clip.paste", {{"clip", got["clip"]}, {"track", t}});
+    CHECK(p.tracks[0].clips[0].start == 1'000'000);
+    CHECK(failure(bus, "clip.paste", {{"clip", got["clip"]}, {"track", t}, {"start", 7.0}}).find("overlap") != std::string::npos);
+    CHECK(failure(bus, "clip.paste", {{"clip", Json{{"id", "x"}}}, {"track", t}}).find("not a clip") != std::string::npos);
+    bus.undo();
+    CHECK(p.tracks[0].clips.size() == 1);
+}
+
 TEST_CASE("closing a track's gaps moves its clips up against each other, and nothing else", "[core][timeline]")
 {
     Project p;

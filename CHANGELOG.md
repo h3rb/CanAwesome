@@ -6,6 +6,7 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 
 ### Added
 - More ways to make an animation: GIF export now has a colour count (2 to 256), a palette per frame, one for the whole GIF or grays, five kinds of dithering, how many times it plays, frame rates from 5 to 50 fps and sizes from 320 px to full size. Pixels that did not change are left out, so each frame stores only what moved, with a threshold for what counts as a change, and frames that change nothing are merged. **Estimate** works out the file size before you export. Animated PNG and animated WebP join GIF in the Export dialog, and every export's message says how big the file came out. Agents get `animated` and `animation` on `export.start`.
+- **When I stop** on the Record tab is a choice: add the recording to the end of the timeline (the default) or the beginning, save it to the Collected Media only, or insert it at the cursor frame.
 - A volume slider for each microphone and computer audio on the control deck, from silent to twice as loud (`record.volume` for agents).
 - The Record strip shows the screen, microphones, webcams and computer audio about to be recorded, like the control deck: click one to start it off, and while recording to switch it off and on. Count down, instant replay and what the window does while recording sit beside it, with a new **Keep this window open** choice, the default.
 
@@ -15,8 +16,10 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 - The control deck: pick "Reduce this to a control deck until I stop" on the Record tab and the window gives way to a small one you can drag anywhere, kept out of the recording. It has a button for each source (the screen, named by what it records, each microphone, computer audio and each webcam): one click switches it off, and it records silence or black so every track keeps time, and another switches it on again. Recording, it has Pause and Stop and edit, which opens the recording on the Preview tab. In instant replay it has a clapperboard that saves the last stretch, says how long ago the last save was and what saved it, and shows what can save one (a click, Ctrl+Shift+F9, an agent).
 - Pause a recording, from the Record tab or the control deck: the file plays straight through the pause, and markers and the cursor track leave it out. Agents and scripts get `record.pause`, `record.resume` and `record.track` (switch a source off or on).
 - `canawesome-cli capture --area x,y,w,h` records a part of the desktop in desktop pixels, across displays if need be; `--list` marks displays that are connected but show nothing.
+- Right-click a clip on the timeline for Cut, Copy, Paste, Duplicate, Delete, Ripple delete, Split at playhead, Separate audio, Remove transitions and Properties, each one undo step. Properties shows what the clip is and where it sits, and takes a typed start and length. Right-click empty space on a track to paste there. Ctrl+X cuts the selected clip, and a copied or cut clip still pastes after the original is gone (`clip.get` and `clip.paste` for agents).
 
 ### Changed
+- Control deck and Record strip buttons say "Mic" for "Microphone", cut long names in the middle so both ends show, and mark a webcam's own microphone with a small camera.
 - The Record tab puts Screen Capture and Recording on the left and Peripherals on the right, so it fits a 1920 × 1080 screen with less empty space; the main window never opens bigger than its screen.
 
 - The region picker covers every active display at once, labels each one, and shows its hint on the display chosen in the Display box. After a pick, the Display box moves to the display holding most of the region.
