@@ -28,7 +28,7 @@ struct Binding {
     std::string action;
     std::string gesture = "press";
     std::string context = "everywhere";
-    std::string layer;
+    std::string layer = {};  // default initializer keeps {control, action} aggregates warning-free on GCC/Clang
     Json params = Json::object();
 
     bool operator==(const Binding&) const = default;
