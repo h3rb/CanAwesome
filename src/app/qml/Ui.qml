@@ -17,6 +17,21 @@ QtObject {
         property bool deckTwoLines: false // the control deck always on two lines, not only on a narrow screen
     }
     readonly property bool deckTwoLines: settings.deckTwoLines
+
+    // An audio source's name as a deck button shows it: "Microphone" said as "Mic".
+    function shortAudioName(name) {
+        return String(name).replace(/\bMicrophone\b/g, "Mic")
+    }
+    // Whether a microphone is a webcam's own: its name holds a webcam's name, or says webcam or camera.
+    function isCameraMic(name, cameras) {
+        const n = String(name).toLowerCase()
+        if (/web ?cam|camera/.test(n)) return true
+        for (let i = 0; cameras && i < cameras.length; ++i) {
+            const c = String(cameras[i].label !== undefined ? cameras[i].label : cameras[i]).toLowerCase().replace(/ \(\d+\)$/, "")
+            if (c.length > 2 && n.indexOf(c) >= 0) return true
+        }
+        return false
+    }
     function setDeckTwoLines(on) { settings.deckTwoLines = on }
     readonly property bool iconsOnly: settings.iconsOnly
     function setIconsOnly(on) { settings.iconsOnly = on }

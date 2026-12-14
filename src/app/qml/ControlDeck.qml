@@ -231,6 +231,17 @@ Window {
                                     icon.height: 22
                                     display: AbstractButton.IconOnly
                                 }
+                                // A webcam's own microphone: a small camera beside the microphone.
+                                IconLabel {
+                                    visible: source.modelData.kind === "mic" && Ui.isCameraMic(source.modelData.title, deck.recorder.cameras)
+                                    x: 17
+                                    y: 11
+                                    icon.source: Ui.icon("camera")
+                                    icon.color: source.on ? "#86efac" : "#71717a"
+                                    icon.width: 12
+                                    icon.height: 12
+                                    display: AbstractButton.IconOnly
+                                }
                                 // Struck through while off.
                                 Rectangle {
                                     visible: !source.on
@@ -244,8 +255,9 @@ Window {
                                 id: label
                                 Layout.alignment: Qt.AlignHCenter
                                 Layout.maximumWidth: 134
-                                text: source.name
-                                elide: Text.ElideRight
+                                text: source.modelData.kind === "mic" ? Ui.shortAudioName(source.name) : source.name
+                                // Cut in the middle, so the start and end of a long name both show.
+                                elide: Text.ElideMiddle
                                 font.pixelSize: 11
                                 color: source.on ? "#e4e4e7" : "#71717a"
                             }

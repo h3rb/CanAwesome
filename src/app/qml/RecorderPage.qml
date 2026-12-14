@@ -1079,14 +1079,26 @@ Pane {
                     icon.height: 22
                     display: AbstractButton.IconOnly
                 }
+                // A webcam's own microphone: a small camera beside the microphone.
+                IconLabel {
+                    visible: chip.kind === "mic" && Ui.isCameraMic(chip.name, rec.cameras)
+                    x: 17
+                    y: 11
+                    icon.source: Ui.icon("camera")
+                    icon.color: chip.on ? "#86efac" : "#71717a"
+                    icon.width: 12
+                    icon.height: 12
+                    display: AbstractButton.IconOnly
+                }
                 Rectangle { visible: !chip.on; anchors.centerIn: parent; width: 28; height: 2; radius: 1; rotation: -40; color: "#ef4444" }
             }
             Label {
                 id: chipLabel
                 Layout.alignment: Qt.AlignHCenter
                 Layout.maximumWidth: 144
-                text: chip.name
-                elide: Text.ElideRight
+                text: chip.kind === "mic" ? Ui.shortAudioName(chip.name) : chip.name
+                // Cut in the middle, so the start and end of a long name both show.
+                elide: Text.ElideMiddle
                 font.pixelSize: 11
                 color: chip.on ? "#e4e4e7" : "#71717a"
             }
