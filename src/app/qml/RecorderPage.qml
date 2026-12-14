@@ -1081,13 +1081,6 @@ Pane {
         }
         }
 
-        Label {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            visible: text !== "" && !page.collapsed
-            text: rec.message
-            color: "#c8c8cc"
-        }
         // The Record strip: like the control deck, it shows what will be recorded and lets each source start on
         // or off, with the choices for pressing Record beside it. While recording it is the deck: each source
         // switches off and on with a click.
@@ -1095,7 +1088,7 @@ Pane {
             id: strip
             objectName: "recordStrip"
             Layout.fillWidth: true
-            implicitHeight: stripFlow.implicitHeight + 24
+            implicitHeight: stripFlow.implicitHeight + 24 + (stripMessage.visible ? stripMessage.implicitHeight + 8 : 0)
             radius: page.collapsed ? 0 : 10
             color: "#1c1c20"
             border.width: 1
@@ -1124,6 +1117,27 @@ Pane {
                 onClicked: page.collapsed = !page.collapsed
             }
 
+            // What the recorder last said (saved, saving, a source left out...), under the buttons: one line, cut in
+            // the middle so the start and the file name both show; the whole of it on hover.
+            Label {
+                id: stripMessage
+                objectName: "stripMessage"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                anchors.bottomMargin: 10
+                visible: text !== ""
+                text: rec.message
+                elide: Text.ElideMiddle
+                maximumLineCount: 1
+                font.pixelSize: 12
+                color: "#a1a1aa"
+                HoverHandler { id: messageHover }
+                ToolTip.visible: messageHover.hovered && truncated
+                ToolTip.text: text
+            }
             Flow {
                 id: stripFlow
                 anchors.left: parent.left
