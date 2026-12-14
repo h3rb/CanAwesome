@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Entergalactic LC
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The virtual teleprompter: the script scrolling past a reading line, in a window of its own that stays on top
-// and out of recordings. It can fill a display of its own (a prompter's screen, mirrored for the glass).
+// and out of recordings. F11 or the button by its close button makes it full screen on the display it is on
+// (a prompter's own screen), and Mirror and Flip on its bar turn the words for a prompter's glass.
 //
 // Keys (and the remotes and foot pedals that send them): Space or B plays and pauses; Up and Down change the
 // speed; Page Up and Page Down jump a screen; Home goes back to the top; Ctrl and + or - change the text size;
-// Escape pauses. The wheel scrolls by hand.
+// F11 goes full screen and back; Escape leaves full screen, else pauses. The wheel scrolls by hand.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.impl
@@ -22,8 +23,9 @@ Window {
     property int fontSize: 56
     property bool mirror: false     // left to right, for a beam-splitter glass
     property bool flip: false       // upside down, for a glass that reflects from below the lens
-    property bool fill: false       // fill the display it is on (a prompter's own screen)
-    property var targetScreen: null // with fill: the display to fill
+    // Full screen on the display it is on. startFullScreen: as it was saved (applied when shown).
+    property bool startFullScreen: false
+    readonly property bool fullScreen: visibility === Window.FullScreen
 
     // Where the reading is: the scroll position, and whether it moves on its own.
     property bool playing: false
@@ -42,6 +44,8 @@ Window {
     property bool excluded: true
 
     signal placeChanged()
+    // A setting changed from the window itself (mirror, flip, fullScreen): the page keeps it.
+    signal settingChanged(string key, var value)
     signal rehearsalFinished(real seconds)
 
     title: qsTr("Teleprompter")
@@ -56,29 +60,40 @@ Window {
     onYChanged: placeTimer.restart()
     onWidthChanged: placeTimer.restart()
     onHeightChanged: placeTimer.restart()
-    Timer { id: placeTimer; interval: 400; onTriggered: if (!prompter.fill) prompter.placeChanged() }
+    Timer { id: placeTimer; interval: 400; onTriggered: if (!prompter.fullScreen && prompter.visibility !== Window.Hidden) { prompter.windowed = Qt.rect(prompter.x, prompter.y, prompter.width, prompter.height); prompter.placeChanged() } }
+    // Where it sits when not full screen, kept while it is.
+    property rect windowed
+    function windowedPlace() { return fullScreen ? windowed : Qt.rect(x, y, width, height) }
 
     onVisibleChanged: {
         if (visible) {
             excluded = Teleprompter.excludeFromCapture(prompter)
-            applyFill()
+            if (startFullScreen && !fullScreen) {
+                windowed = Qt.rect(x, y, width, height)
+                Qt.callLater(() => prompter.showFullScreen())
+            }
         } else {
             playing = false
         }
     }
-    onFillChanged: applyFill()
-    onTargetScreenChanged: applyFill()
 
-    function applyFill() {
-        if (!visible) return
-        if (fill && targetScreen) {
-            screen = targetScreen
-            x = targetScreen.virtualX
-            y = targetScreen.virtualY
-            width = targetScreen.width
-            height = targetScreen.height
+    // Full screen on the display the window is on, and back to where it was.
+    function toggleFullScreen() {
+        const going = !fullScreen
+        if (fullScreen) {
+            showNormal()
+            x = windowed.x
+            y = windowed.y
+            width = windowed.width
+            height = windowed.height
+        } else {
+            windowed = Qt.rect(x, y, width, height)
+            showFullScreen()
         }
+        settingChanged("fullScreen", going)
     }
+    function setMirror(on) { settingChanged("mirror", on) }
+    function setFlip(on) { settingChanged("flip", on) }
 
     function top() { view.contentY = 0; elapsed = 0 }
     function play() { if (!atEnd) playing = true }
@@ -146,7 +161,8 @@ Window {
         Keys.onPressed: event => {
             const ctrl = (event.modifiers & Qt.ControlModifier) !== 0
             if (event.key === Qt.Key_Space || event.key === Qt.Key_B || event.key === Qt.Key_MediaPlay || event.key === Qt.Key_MediaTogglePlayPause) prompter.toggle()
-            else if (event.key === Qt.Key_Escape) prompter.pause()
+            else if (event.key === Qt.Key_F11) prompter.toggleFullScreen()
+            else if (event.key === Qt.Key_Escape) { if (prompter.fullScreen) prompter.toggleFullScreen(); else prompter.pause() }
             else if (event.key === Qt.Key_Up) prompter.faster()
             else if (event.key === Qt.Key_Down) prompter.slower()
             else if (event.key === Qt.Key_PageDown || event.key === Qt.Key_Right) prompter.page(1)
@@ -229,7 +245,7 @@ Window {
         // Drag the window anywhere by its script; grips in the corners resize it.
         DragHandler {
             target: null
-            enabled: !prompter.fill
+            enabled: !prompter.fullScreen
             onActiveChanged: if (active) prompter.startSystemMove()
         }
         Repeater {
@@ -237,7 +253,7 @@ Window {
                     { edges: Qt.BottomEdge | Qt.LeftEdge, l: true, t: false }, { edges: Qt.BottomEdge | Qt.RightEdge, l: false, t: false }]
             Item {
                 required property var modelData
-                visible: !prompter.fill
+                visible: !prompter.fullScreen
                 width: 16; height: 16
                 x: modelData.l ? 0 : stage.width - width
                 y: modelData.t ? 0 : stage.height - height
@@ -298,16 +314,55 @@ Window {
                         : qsTr("About %1 left").arg(prompter.clock((prompter.maxScroll - view.contentY) / Math.max(1, prompter.pxPerSecond)))
                 }
                 ToolButton {
-                    icon.source: Ui.icon("close")
-                    icon.color: Ui.iconColor
-                    onClicked: { prompter.stopRehearsal(); prompter.hide() }
-                    ToolTip.visible: hovered; ToolTip.text: qsTr("Hide the teleprompter")
+                    objectName: "prompterMirror"
+                    text: qsTr("Mirror")
+                    checkable: true
+                    checked: prompter.mirror
+                    onToggled: prompter.setMirror(checked)
+                    ToolTip.visible: hovered; ToolTip.text: qsTr("Left to right, so the words read the right way round in a prompter's glass")
+                }
+                ToolButton {
+                    objectName: "prompterFlip"
+                    text: qsTr("Flip")
+                    checkable: true
+                    checked: prompter.flip
+                    onToggled: prompter.setFlip(checked)
+                    ToolTip.visible: hovered; ToolTip.text: qsTr("Upside down, for a glass that reflects a screen lying below it")
                 }
             }
         }
 
-        Label {
+        // Full screen and close, in the top right corner when the pointer is over the window.
+        Row {
+            id: corner
+            objectName: "teleprompterCorner"
             anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.margins: 6
+            spacing: 2
+            opacity: hover.hovered || !prompter.playing ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 150 } }
+            ToolButton {
+                objectName: "prompterFullScreen"
+                icon.source: Ui.icon(prompter.fullScreen ? "fullscreen-exit" : "fullscreen")
+                icon.color: Ui.iconColor
+                onClicked: prompter.toggleFullScreen()
+                background: Rectangle { radius: 4; color: parent.hovered ? "#3f3f46" : "#cc18181b" }
+                ToolTip.visible: hovered
+                ToolTip.text: prompter.fullScreen ? qsTr("Back to a window (F11)") : qsTr("Full screen on this display (F11)")
+            }
+            ToolButton {
+                objectName: "prompterClose"
+                icon.source: Ui.icon("close")
+                icon.color: Ui.iconColor
+                onClicked: { prompter.stopRehearsal(); if (prompter.fullScreen) prompter.showNormal(); prompter.hide() }
+                background: Rectangle { radius: 4; color: parent.hovered ? "#b91c1c" : "#cc18181b" }
+                ToolTip.visible: hovered; ToolTip.text: qsTr("Hide the teleprompter")
+            }
+        }
+
+        Label {
+            anchors.top: corner.bottom
             anchors.right: parent.right
             anchors.margins: 8
             visible: !prompter.excluded && hover.hovered
