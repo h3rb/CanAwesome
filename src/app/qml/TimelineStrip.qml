@@ -7,13 +7,22 @@ import QtQuick.Controls
 // clear the selection; click a clip to select it. Drag a clip to move it (sideways in time, up or down
 // to another track) and drag its edges to trim it. Each gesture is one undoable command when you let
 // go. Moves and trims snap to the playhead, the markers and other clips' edges. Ctrl+wheel zooms around the
-// pointer, the wheel scrolls; zoom 1 fits the whole project. A ruler on top shows the time.
+// pointer, the wheel scrolls; zoom 1 fits the whole project. A ruler on top shows the time. Right-click a
+// clip for cut, copy, paste, delete, properties and more; right-click empty space on a track to paste there.
 Rectangle {
     id: strip
     required property ProjectController project
     required property real position     // playhead, seconds
     property string selectedClip: ""
     signal seekRequested(real seconds)
+    // From the clip menu, for the selected clip: cut, copy, paste, duplicate, delete, ripple-delete, split,
+    // separate-audio, remove-transitions, properties. The window runs them, as it does their shortcuts.
+    signal clipAction(string action)
+    // "Paste here" on empty track space: the track's id and the time, seconds.
+    signal pasteRequested(string track, real at)
+    // Something has been copied or cut: what it is ("" for media, else its plugin) and paste can go.
+    property bool canPaste: false
+    property string pasteKind: ""
     // The marked part (I and O keys), in seconds; below 0: not set. Shaded on the ruler and the tracks.
     property real rangeIn: -1
     property real rangeOut: -1
@@ -176,9 +185,24 @@ Rectangle {
         return out
     }
 
+    // Whether a clip of `plugin` ("" for media) may go on a track of `kind` (as core's place() decides).
+    function trackTakes(kind, plugin) {
+        if (kind === "composite") return false
+        if (plugin === "zoom" || plugin === "caption" || plugin === "filter") return kind === plugin
+        if (plugin !== "") return kind === "overlay"
+        return kind === "video" || kind === "audio"
+    }
+
     MouseArea {
         anchors.fill: parent
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
         onPressed: mouse => {
+            if (mouse.button === Qt.RightButton) {
+                const r = Math.floor((mouse.y - strip.rowsTop) / strip.rowHeight)
+                if (mouse.x < strip.header || r < 0 || r >= strip.project.tracks.length) return
+                spaceMenu.openFor(strip.project.tracks[r], strip.snap(strip.toSeconds(mouse.x), ""))
+                return
+            }
             strip.selectedClip = ""
             strip.seekRequested(strip.toSeconds(mouse.x))
         }
@@ -451,13 +475,17 @@ Rectangle {
 
                         // Keyframes as small diamonds along the bottom edge, where they fall in the clip.
                         Repeater {
+                            id: keyMarks
+                            // For the delegates, where `clip` is the Rectangle's own property.
+                            readonly property var clipData: clip.modelData
+                            readonly property real clipHeight: clip.height
                             model: clip.modelData.keyframes || []
                             delegate: Rectangle {
                                 required property var modelData
-                                readonly property real at: (modelData.at - clip.modelData.in) / (clip.modelData.speed || 1) // seconds into the clip
-                                visible: at >= 0 && at <= clip.modelData.duration
+                                readonly property real at: (modelData.at - keyMarks.clipData.in) / (keyMarks.clipData.speed || 1) // seconds into the clip
+                                visible: at >= 0 && at <= keyMarks.clipData.duration
                                 x: at * strip.pxPerSecond - width / 2
-                                y: clip.height - height / 2 - 6
+                                y: keyMarks.clipHeight - height / 2 - 6
                                 z: 3
                                 width: 8
                                 height: 8
@@ -567,6 +595,16 @@ Rectangle {
                         TapHandler {
                             gesturePolicy: TapHandler.WithinBounds
                             onTapped: strip.selectedClip = clip.modelData.id
+                        }
+                        // Right-click selects the clip and opens its menu at the pointer.
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            gesturePolicy: TapHandler.WithinBounds
+                            onPressedChanged: {
+                                if (!pressed) return
+                                strip.selectedClip = clip.modelData.id
+                                clipMenu.openFor(clip.modelData, row.modelData)
+                            }
                         }
 
                         // The body moves the clip; the grips at its edges trim it. Kept apart so a drag that
@@ -768,6 +806,126 @@ Rectangle {
             text: qsTr("Delete track")
             objectName: "deleteTrack"
             onTriggered: strip.runLater("track.delete", { track: trackMenu.target.id })
+        }
+    }
+
+    // A menu entry with its shortcut on the right.
+    component KeyItem: MenuItem {
+        id: keyItem
+        property string keys: ""
+        contentItem: Item {
+            implicitWidth: itemName.implicitWidth + (keyItem.keys !== "" ? itemKeys.implicitWidth + 28 : 0)
+            implicitHeight: itemName.implicitHeight
+            opacity: keyItem.enabled ? 1 : 0.45
+            Label {
+                id: itemName
+                anchors.verticalCenter: parent.verticalCenter
+                text: keyItem.text
+                font: keyItem.font
+                color: keyItem.highlighted ? keyItem.palette.highlightedText : keyItem.palette.windowText
+            }
+            Label {
+                id: itemKeys
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                text: keyItem.keys
+                font: keyItem.font
+                opacity: 0.6
+                color: itemName.color
+            }
+        }
+    }
+
+    // Right-click a clip. Each entry is one undo step, the same as its shortcut.
+    Menu {
+        id: clipMenu
+        objectName: "clipMenu"
+        property var target: null  // the clip, as project.tracks lists it
+        property var track: null
+        // The clip as a video clip (project.clips: its transitions), or null.
+        property var video: null
+        readonly property bool media: target !== null && (target.plugin || "") === ""
+        readonly property bool underPlayhead: target !== null && strip.position > target.start + 0.001
+                                              && strip.position < target.start + target.duration - 0.001
+        function openFor(c, t) {
+            target = c
+            track = t
+            video = strip.project.clips.find(v => v.id === c.id) || null
+            popup()
+        }
+        function act(name) {
+            const n = name
+            Qt.callLater(() => strip.clipAction(n))
+        }
+        KeyItem { objectName: "clipCut"; text: qsTr("Cut"); keys: "Ctrl+X"; onTriggered: clipMenu.act("cut") }
+        KeyItem { objectName: "clipCopy"; text: qsTr("Copy"); keys: "Ctrl+C"; onTriggered: clipMenu.act("copy") }
+        KeyItem {
+            objectName: "clipPaste"
+            text: qsTr("Paste at playhead"); keys: "Ctrl+V"
+            enabled: strip.canPaste
+            onTriggered: clipMenu.act("paste")
+        }
+        KeyItem { objectName: "clipDuplicate"; text: qsTr("Duplicate"); keys: "Ctrl+D"; onTriggered: clipMenu.act("duplicate") }
+        MenuSeparator {}
+        KeyItem { objectName: "clipDelete"; text: qsTr("Delete"); keys: "Del"; onTriggered: clipMenu.act("delete") }
+        KeyItem {
+            objectName: "clipRippleDelete"
+            text: qsTr("Ripple delete"); keys: "Shift+Del"
+            onTriggered: clipMenu.act("ripple-delete")
+        }
+        MenuSeparator {}
+        KeyItem {
+            objectName: "clipSplit"
+            text: qsTr("Split at playhead"); keys: "S"
+            enabled: clipMenu.underPlayhead
+            onTriggered: clipMenu.act("split")
+        }
+        MenuItem {
+            objectName: "clipSeparateAudio"
+            text: qsTr("Separate audio")
+            readonly property bool fits: clipMenu.media && clipMenu.track !== null && clipMenu.track.kind === "video"
+                                         && clipMenu.target.audio === true && clipMenu.target.volume > 0
+            visible: fits
+            height: visible ? implicitHeight : 0
+            onTriggered: clipMenu.act("separate-audio")
+        }
+        MenuItem {
+            objectName: "clipRemoveTransitions"
+            text: qsTr("Remove transitions")
+            readonly property bool fits: clipMenu.video !== null
+                                         && ((clipMenu.video.transition || "") !== "" || (clipMenu.video.outSetting || "") !== "")
+            visible: fits
+            height: visible ? implicitHeight : 0
+            onTriggered: clipMenu.act("remove-transitions")
+        }
+        MenuSeparator {}
+        MenuItem { objectName: "clipPropertiesItem"; text: qsTr("Properties…"); onTriggered: clipMenu.act("properties") }
+    }
+
+    // Right-click empty space on a track.
+    Menu {
+        id: spaceMenu
+        objectName: "spaceMenu"
+        property var track: null
+        property real at: 0
+        function openFor(t, seconds) {
+            track = t
+            at = seconds
+            popup()
+        }
+        MenuItem {
+            objectName: "pasteHere"
+            text: qsTr("Paste here")
+            enabled: strip.canPaste && spaceMenu.track !== null && strip.trackTakes(spaceMenu.track.kind, strip.pasteKind)
+            onTriggered: {
+                const id = spaceMenu.track.id, at = spaceMenu.at
+                Qt.callLater(() => strip.pasteRequested(id, at))
+            }
+        }
+        MenuItem {
+            text: qsTr("Close gaps on this track")
+            enabled: spaceMenu.track !== null && spaceMenu.track.kind !== "composite"
+            onTriggered: strip.runLater("track.close-gaps", { track: spaceMenu.track.id })
         }
     }
 

@@ -56,7 +56,8 @@ The **Preview** tab has, from the top: the toolbar, the picture, the **inspector
 - **Select** a clip by clicking it. Its settings appear in the inspector, the bar between the picture and the timeline. The inspector stays in place when nothing is selected, so the picture does not move.
 - **Trim** by dragging a clip's left or right edge. **Move** it by dragging, also onto another track. Clips snap to each other and to the playhead; the **Snap** button under the timeline turns that off and on.
 - **Split** with **S** at the playhead: the selected clip, or every track when nothing is selected. **Delete** removes the selected clip, and **Shift+Delete** also closes the gap it leaves.
-- **Copy and paste** with Ctrl+C and Ctrl+V (a copy at the playhead on its track), **Ctrl+D** duplicates a clip right after itself, and **Alt+Left / Alt+Right** nudge it a frame (with Shift, a second).
+- **Right-click a clip** for Cut, Copy, Paste, Duplicate, Delete, Ripple delete, Split at playhead, Separate audio, Remove transitions and **Properties** (what the clip is, and its start and length to type in). Right-click empty space on a track to paste there.
+- **Copy, cut and paste** with Ctrl+C, Ctrl+X and Ctrl+V (a copy at the playhead on its track), **Ctrl+D** duplicates a clip right after itself, and **Alt+Left / Alt+Right** nudge it a frame (with Shift, a second).
 - **Mark a part** with **I** and **O** at the playhead (Alt+X clears it). **Cut range** (Ctrl+Shift+X) takes it out of every track and closes the gap, **Loop** (L) plays it over and over, and Export can export only that part.
 - **Insert time…** puts a gap into every track at the playhead, and everything later moves later.
 - **Tracks**: the eye hides a track and the speaker mutes it. Double-click a track's name to rename it; right-click it to close its gaps, move it up or down, or delete it.
