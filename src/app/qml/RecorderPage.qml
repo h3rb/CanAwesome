@@ -1080,6 +1080,18 @@ Pane {
             radius: 7
             color: !chip.on ? (chip.hovered ? "#2a2a30" : "#202024") : chip.hovered ? "#1f4f3a" : "#173d2d"
             border.color: chip.on ? "#2f8f62" : "#3f3f46"
+            // A webcam's own microphone: a small camera in the top right corner.
+            IconLabel {
+                visible: chip.kind === "mic" && Ui.isCameraMic(chip.name, rec.cameras)
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: 4
+                icon.source: Ui.icon("camera")
+                icon.color: chip.on ? "#86efac" : "#71717a"
+                icon.width: 12
+                icon.height: 12
+                display: AbstractButton.IconOnly
+            }
         }
         contentItem: ColumnLayout {
             spacing: 2
@@ -1092,17 +1104,6 @@ Pane {
                     icon.color: chip.on ? "#86efac" : "#71717a"
                     icon.width: 22
                     icon.height: 22
-                    display: AbstractButton.IconOnly
-                }
-                // A webcam's own microphone: a small camera beside the microphone.
-                IconLabel {
-                    visible: chip.kind === "mic" && Ui.isCameraMic(chip.name, rec.cameras)
-                    x: 17
-                    y: 11
-                    icon.source: Ui.icon("camera")
-                    icon.color: chip.on ? "#86efac" : "#71717a"
-                    icon.width: 12
-                    icon.height: 12
                     display: AbstractButton.IconOnly
                 }
                 Rectangle { visible: !chip.on; anchors.centerIn: parent; width: 28; height: 2; radius: 1; rotation: -40; color: "#ef4444" }
