@@ -466,16 +466,9 @@ Pane {
     // False once the window has a Record size of its own (Main.qml): then it only grows, for what would not fit.
     property bool autoFit: true
     // The window's size folded down to the strip: its buttons on one line, nothing around it.
-    readonly property real foldedWidth: {
-        let w = 0, n = 0
-        for (let i = 0; i < stripFlow.children.length; ++i) {
-            const c = stripFlow.children[i]
-            if (!c.visible) continue
-            w += c.implicitWidth
-            ++n
-        }
-        return w + Math.max(0, n - 1) * stripFlow.spacing + 12 + 44
-    }
+    // (Named one by one: a loop over the Flow's children compiles to C++ that GCC's -Wconversion refuses.)
+    readonly property real foldedWidth: stripControls.implicitWidth + stripFlow.spacing + stripSourcesColumn.implicitWidth
+                                        + (openInPreviewButton.visible ? stripFlow.spacing + openInPreviewButton.implicitWidth : 0) + 12 + 44
     readonly property real foldedHeight: strip.implicitHeight
     function fitWindow() {
         const w = page.Window.window
@@ -1128,6 +1121,7 @@ Pane {
 
                 // The hotkey, then Record (or Stop, Pause, Marker, Save replay) and the clock, in line with the buttons beside them.
                 ColumnLayout {
+                    id: stripControls
                     spacing: 6
                     Label {
                         text: rec.recording && !rec.replay ? (markerHotkey.registered ? qsTr("Ctrl+Shift+F8 from any app marks this moment")
@@ -1218,6 +1212,7 @@ Pane {
                 // One button for each source: before recording it says whether that source starts on or off;
                 // while recording it switches the source off and on, as on the control deck.
                 ColumnLayout {
+                    id: stripSourcesColumn
                     objectName: "stripSources"
                     spacing: 6
                     Label {
@@ -1266,6 +1261,7 @@ Pane {
                     display: AbstractButton.TextBesideIcon
                     ToolTip.visible: hovered
                     ToolTip.text: qsTr("Open the last recording on the Preview tab to edit it")
+                    id: openInPreviewButton
                     text: qsTr("Open in preview")
                     visible: !rec.recording && rec.lastFile !== ""
                     onClicked: page.openInPreview(rec.lastFile)
