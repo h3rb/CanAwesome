@@ -16,6 +16,7 @@ FetchContent_MakeAvailable(nlohmann_json)
 add_library(canawesome_core STATIC
     src/BuildInfo.cpp
     src/CommandBus.cpp
+    src/Controls.cpp
     src/Journal.cpp
     src/Rpc.cpp
     src/Timeline.cpp)

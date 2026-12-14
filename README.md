@@ -18,6 +18,12 @@ CanAwesome supports some hardware that its makers don't own, so that support is 
 
 Download the installer (`CanAwesome-<version>-windows-x64-setup.exe`) or the portable ZIP from [GitHub Releases](https://github.com/h3rb/CanAwesome/releases), and check it against `SHA256SUMS-windows.txt`. Releases are not signed yet, so Windows SmartScreen may warn the first time. Details: [docs/user/getting-started.md](docs/user/getting-started.md#install).
 
+## Controllers and hardware testers wanted
+
+Every key CanAwesome uses can be changed (Preferences → Change keys…), and the same actions are on their way to MIDI controllers, jog and shuttle units, Stream Deck, Logitech MX Creative Console and other editing hardware. The team does not own most of these devices, so support for them will ship marked **untested** until someone has tried it.
+
+**We are actively looking for collaborators willing to test CanAwesome with their own hardware.** If you have a MIDI controller, a ShuttlePRO or ShuttleXpress, a Speed Editor, an X-keys pad, a Mackie Control surface, a Stream Deck or a Logitech console, please open an issue saying what you have. Testing takes a few minutes and makes the device's profile trustworthy for everyone. Design: [docs/dev/controls.md](docs/dev/controls.md).
+
 ## Build
 
 Requirements: CMake 3.28+, Ninja, Qt 6.8+ (6.12.1 pinned in CI), MSVC 2022+ on Windows, GCC 13+ or Clang 18+ on Linux.

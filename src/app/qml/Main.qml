@@ -69,6 +69,94 @@ ApplicationWindow {
         objectName: "exporter"
         project: project
     }
+    // The app's actions and the keys bound to them (Controls page; actions.list, action.run, controls.* on
+    // the bus). Every keyboard shortcut and every outside caller runs window.runAction.
+    Controls {
+        id: controls
+        objectName: "controls"
+        project: project
+        tokenSource: name => name === "playhead" ? preview.position
+                           : name === "selection" ? (timeline.selectedClip !== "" ? timeline.selectedClip : undefined)
+                           : name === "in" ? (window.rangeIn >= 0 ? window.rangeIn : undefined)
+                           : name === "out" ? (window.rangeOut >= 0 ? window.rangeOut : undefined) : undefined
+        onActionRequested: (name, params) => window.runAction(name, params)
+    }
+    function keysOf(name) {
+        const k = controls.keys[name]
+        return k !== undefined ? k : []
+    }
+    // Whether a key may run an action now: the editor's actions only on the Edit tab, and not the ones a
+    // text field needs while one has the keys.
+    readonly property var whileTypingNot: ["playhead.previous-edit", "playhead.next-edit", "selection.nudge-back", "selection.nudge-forward",
+        "selection.nudge-back-second", "selection.nudge-forward-second", "selection.copy", "selection.paste", "selection.cut", "selection.duplicate"]
+    function actionAllowed(name) {
+        if (name === "ui.export") return project.duration > 0 && !exporter.exporting
+        if (name.startsWith("ui.") && name !== "ui.history") return true
+        if (name.startsWith("edit.")) return true
+        if (tabs.currentIndex !== 1) return false
+        if (name === "selection.clear") return !paletteDrag.active
+        if (name.startsWith("add.")) return !calloutText.activeFocus && !captionText.activeFocus && !stepText.activeFocus
+        if (whileTypingNot.indexOf(name) >= 0) return !window.typing()
+        return true
+    }
+    // What each app action does. Keys check actionAllowed first; action.run from outside runs it as asked.
+    function runAction(name, params) {
+        switch (name) {
+        case "ui.new-project": window.askNew(); break
+        case "ui.open-project": window.askOpen(); break
+        case "ui.save-project": window.saveProject(); break
+        case "ui.save-project-as": saveDialog.open(); break
+        case "ui.add-media": addDialog.open(); break
+        case "ui.export": if (project.duration > 0 && !exporter.exporting) exportOptions.open(); break
+        case "ui.history": historyDialog.open(); break
+        case "ui.shortcuts": shortcutsDialog.open(); break
+        case "ui.controls": controlsDialog.open(); break
+        case "edit.undo": project.undo(); break
+        case "edit.redo": project.redo(); break
+        case "transport.toggle": preview.playing ? preview.pause() : preview.play(); break
+        case "transport.mute": preview.muted = !preview.muted; break
+        case "transport.loop": window.looping = !window.looping; break
+        case "playhead.step-back": preview.stepFrames(-1); break
+        case "playhead.step-forward": preview.stepFrames(1); break
+        case "playhead.start": preview.seek(0); break
+        case "playhead.end": preview.seek(preview.duration); break
+        case "playhead.previous-edit": window.jumpToEdit(-1); break
+        case "playhead.next-edit": window.jumpToEdit(1); break
+        case "range.mark-in": window.markIn(); break
+        case "range.mark-out": window.markOut(); break
+        case "range.clear": window.rangeIn = -1; window.rangeOut = -1; break
+        case "range.cut": window.cutRange(); break
+        case "marker.add-here": window.addMarker(); break
+        case "marker.previous": window.jumpToMarker(-1); break
+        case "marker.next": window.jumpToMarker(1); break
+        case "clip.split-here": window.splitClips(); break
+        case "selection.delete": window.deleteSelected(); break
+        case "selection.ripple-delete": window.rippleDeleteSelected(); break
+        case "selection.copy": window.copyClip(); break
+        case "selection.paste": window.pasteClip(); break
+        case "selection.cut": window.cutClip(); break
+        case "selection.duplicate": window.duplicateClip(); break
+        case "selection.nudge-back": window.nudgeSelected(-1 / 60); break
+        case "selection.nudge-forward": window.nudgeSelected(1 / 60); break
+        case "selection.nudge-back-second": window.nudgeSelected(-1); break
+        case "selection.nudge-forward-second": window.nudgeSelected(1); break
+        case "selection.clear": timeline.selectedClip = ""; break
+        case "timeline.zoom-in": timeline.zoomIn(); break
+        case "timeline.zoom-out": timeline.zoomOut(); break
+        case "timeline.fit": timeline.zoomToFit(); break
+        case "view.zoom-in": preview.zoomAt(1.25, preview.width / 2, preview.height / 2); break
+        case "view.zoom-out": preview.zoomAt(1 / 1.25, preview.width / 2, preview.height / 2); break
+        case "view.fit": preview.fitView(); break
+        case "add.callout": window.addCallout(); break
+        case "add.step": window.addAnnotation("step"); break
+        case "add.highlight": window.addAnnotation("highlight"); break
+        case "add.arrow": window.addAnnotation("arrow"); break
+        case "add.blur": window.addAnnotation("blur"); break
+        case "add.zoom": window.addZoom(); break
+        case "add.caption": window.addCaption(); break
+        default: console.warn("no app action", name)
+        }
+    }
     // A saved project: .canawesome, or .awesomecam and .camawesome from when the app had those names.
     function isProjectFile(path) {
         const p = String(path).toLowerCase()
@@ -1206,6 +1294,14 @@ ApplicationWindow {
                             ToolTip.visible: hovered
                             ToolTip.text: qsTr("Put the source buttons on a line of their own under the clock and the controls, for a narrower deck. Without this, the deck goes to two lines only when one would not fit across the screen")
                         }
+                        Label { text: qsTr("Keys and controls"); font.bold: true; Layout.topMargin: 8 }
+                        Button {
+                            objectName: "openControls"
+                            text: controls.customized ? qsTr("Change keys… (some changed)") : qsTr("Change keys…")
+                            onClicked: { preferencesDialog.close(); controlsDialog.open() }
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Choose the key for anything CanAwesome does, and see which keys are taken")
+                        }
                     }
                 }
             }
@@ -1223,7 +1319,8 @@ ApplicationWindow {
     }
 
     AboutDialog { id: aboutDialog }
-    ShortcutsDialog { id: shortcutsDialog }
+    ShortcutsDialog { id: shortcutsDialog; controls: controls; onCustomize: controlsDialog.open() }
+    ControlsDialog { id: controlsDialog; controls: controls }
     // Media…: every file in the project, how many clips use it, and a way to put it at the playhead again.
     Dialog {
         id: mediaDialog
@@ -4078,38 +4175,60 @@ ApplicationWindow {
         }
     }
 
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "Space"; onActivated: preview.playing ? preview.pause() : preview.play() }
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "M"; onActivated: preview.muted = !preview.muted }
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "L"; onActivated: window.looping = !window.looping }
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "I"; onActivated: window.markIn() }
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "O"; onActivated: window.markOut() }
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "Alt+X"; onActivated: { window.rangeIn = -1; window.rangeOut = -1 } }
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "Ctrl+Shift+X"; onActivated: window.cutRange() }
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "Right"; onActivated: preview.stepFrames(1) }
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "Left"; onActivated: preview.stepFrames(-1) }
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "Home"; onActivated: preview.seek(0) }
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "End"; onActivated: preview.seek(preview.duration) }
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "Ctrl+M"; onActivated: window.addMarker() }
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "Ctrl+Left"; onActivated: window.jumpToMarker(-1) }
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "Ctrl+Right"; onActivated: window.jumpToMarker(1) }
-    Shortcut { enabled: tabs.currentIndex === 1 && !window.typing(); sequence: "Up"; onActivated: window.jumpToEdit(-1) }
-    Shortcut { enabled: tabs.currentIndex === 1 && !window.typing(); sequence: "Down"; onActivated: window.jumpToEdit(1) }
-    Shortcut { enabled: tabs.currentIndex === 1 && !window.typing(); sequence: "Alt+Left"; onActivated: window.nudgeSelected(-1 / 60) }
-    Shortcut { enabled: tabs.currentIndex === 1 && !window.typing(); sequence: "Alt+Right"; onActivated: window.nudgeSelected(1 / 60) }
-    Shortcut { enabled: tabs.currentIndex === 1 && !window.typing(); sequence: "Alt+Shift+Left"; onActivated: window.nudgeSelected(-1) }
-    Shortcut { enabled: tabs.currentIndex === 1 && !window.typing(); sequence: "Alt+Shift+Right"; onActivated: window.nudgeSelected(1) }
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "S"; onActivated: window.splitClips() }
-    Shortcut { enabled: tabs.currentIndex === 1 && !calloutText.activeFocus && !captionText.activeFocus && !stepText.activeFocus; sequence: "C"; onActivated: window.addCallout() }
-    Shortcut { enabled: tabs.currentIndex === 1 && !calloutText.activeFocus && !captionText.activeFocus && !stepText.activeFocus; sequence: "N"; onActivated: window.addAnnotation("step") }
-    Shortcut { enabled: tabs.currentIndex === 1 && !calloutText.activeFocus && !captionText.activeFocus && !stepText.activeFocus; sequence: "H"; onActivated: window.addAnnotation("highlight") }
-    Shortcut { enabled: tabs.currentIndex === 1 && !calloutText.activeFocus && !captionText.activeFocus && !stepText.activeFocus; sequence: "A"; onActivated: window.addAnnotation("arrow") }
-    Shortcut { enabled: tabs.currentIndex === 1 && !calloutText.activeFocus && !captionText.activeFocus && !stepText.activeFocus; sequence: "B"; onActivated: window.addAnnotation("blur") }
-    Shortcut { enabled: tabs.currentIndex === 1 && !calloutText.activeFocus && !captionText.activeFocus && !stepText.activeFocus; sequence: "Z"; onActivated: window.addZoom() }
-    Shortcut { enabled: tabs.currentIndex === 1 && !calloutText.activeFocus && !captionText.activeFocus && !stepText.activeFocus; sequence: "T"; onActivated: window.addCaption() }
-    Shortcut { enabled: tabs.currentIndex === 1; sequences: [StandardKey.Delete, "Backspace"]; onActivated: window.deleteSelected() }
-    Shortcut { enabled: tabs.currentIndex === 1; sequences: ["Shift+Delete", "Ctrl+Delete"]; onActivated: window.rippleDeleteSelected() }
-    Shortcut { enabled: tabs.currentIndex === 1 && !paletteDrag.active; sequence: "Escape"; onActivated: timeline.selectedClip = "" }
-    Shortcut { enabled: tabs.currentIndex === 1; sequence: "Ctrl+H"; onActivated: historyDialog.open() }
+    // Keyboard shortcuts: one per app action, its keys from the Controls page (ControlsController), so
+    // a key, the agent socket (action.run) and, later, MIDI and other controllers all run window.runAction.
+    Shortcut { enabled: window.actionAllowed("ui.new-project"); sequences: window.keysOf("ui.new-project"); onActivated: window.runAction("ui.new-project") }
+    Shortcut { enabled: window.actionAllowed("ui.open-project"); sequences: window.keysOf("ui.open-project"); onActivated: window.runAction("ui.open-project") }
+    Shortcut { enabled: window.actionAllowed("ui.save-project"); sequences: window.keysOf("ui.save-project"); onActivated: window.runAction("ui.save-project") }
+    Shortcut { enabled: window.actionAllowed("ui.save-project-as"); sequences: window.keysOf("ui.save-project-as"); onActivated: window.runAction("ui.save-project-as") }
+    Shortcut { enabled: window.actionAllowed("ui.add-media"); sequences: window.keysOf("ui.add-media"); onActivated: window.runAction("ui.add-media") }
+    Shortcut { enabled: window.actionAllowed("ui.export"); sequences: window.keysOf("ui.export"); onActivated: window.runAction("ui.export") }
+    Shortcut { enabled: window.actionAllowed("edit.undo"); sequences: window.keysOf("edit.undo"); onActivated: window.runAction("edit.undo") }
+    Shortcut { enabled: window.actionAllowed("edit.redo"); sequences: window.keysOf("edit.redo"); onActivated: window.runAction("edit.redo") }
+    Shortcut { enabled: window.actionAllowed("ui.history"); sequences: window.keysOf("ui.history"); onActivated: window.runAction("ui.history") }
+    Shortcut { enabled: window.actionAllowed("ui.shortcuts"); sequences: window.keysOf("ui.shortcuts"); onActivated: window.runAction("ui.shortcuts") }
+    Shortcut { enabled: window.actionAllowed("ui.controls"); sequences: window.keysOf("ui.controls"); onActivated: window.runAction("ui.controls") }
+    Shortcut { enabled: window.actionAllowed("transport.toggle"); sequences: window.keysOf("transport.toggle"); onActivated: window.runAction("transport.toggle") }
+    Shortcut { enabled: window.actionAllowed("transport.mute"); sequences: window.keysOf("transport.mute"); onActivated: window.runAction("transport.mute") }
+    Shortcut { enabled: window.actionAllowed("transport.loop"); sequences: window.keysOf("transport.loop"); onActivated: window.runAction("transport.loop") }
+    Shortcut { enabled: window.actionAllowed("playhead.step-back"); sequences: window.keysOf("playhead.step-back"); onActivated: window.runAction("playhead.step-back") }
+    Shortcut { enabled: window.actionAllowed("playhead.step-forward"); sequences: window.keysOf("playhead.step-forward"); onActivated: window.runAction("playhead.step-forward") }
+    Shortcut { enabled: window.actionAllowed("playhead.start"); sequences: window.keysOf("playhead.start"); onActivated: window.runAction("playhead.start") }
+    Shortcut { enabled: window.actionAllowed("playhead.end"); sequences: window.keysOf("playhead.end"); onActivated: window.runAction("playhead.end") }
+    Shortcut { enabled: window.actionAllowed("playhead.previous-edit"); sequences: window.keysOf("playhead.previous-edit"); onActivated: window.runAction("playhead.previous-edit") }
+    Shortcut { enabled: window.actionAllowed("playhead.next-edit"); sequences: window.keysOf("playhead.next-edit"); onActivated: window.runAction("playhead.next-edit") }
+    Shortcut { enabled: window.actionAllowed("range.mark-in"); sequences: window.keysOf("range.mark-in"); onActivated: window.runAction("range.mark-in") }
+    Shortcut { enabled: window.actionAllowed("range.mark-out"); sequences: window.keysOf("range.mark-out"); onActivated: window.runAction("range.mark-out") }
+    Shortcut { enabled: window.actionAllowed("range.clear"); sequences: window.keysOf("range.clear"); onActivated: window.runAction("range.clear") }
+    Shortcut { enabled: window.actionAllowed("marker.add-here"); sequences: window.keysOf("marker.add-here"); onActivated: window.runAction("marker.add-here") }
+    Shortcut { enabled: window.actionAllowed("marker.previous"); sequences: window.keysOf("marker.previous"); onActivated: window.runAction("marker.previous") }
+    Shortcut { enabled: window.actionAllowed("marker.next"); sequences: window.keysOf("marker.next"); onActivated: window.runAction("marker.next") }
+    Shortcut { enabled: window.actionAllowed("clip.split-here"); sequences: window.keysOf("clip.split-here"); onActivated: window.runAction("clip.split-here") }
+    Shortcut { enabled: window.actionAllowed("selection.delete"); sequences: window.keysOf("selection.delete"); onActivated: window.runAction("selection.delete") }
+    Shortcut { enabled: window.actionAllowed("selection.ripple-delete"); sequences: window.keysOf("selection.ripple-delete"); onActivated: window.runAction("selection.ripple-delete") }
+    Shortcut { enabled: window.actionAllowed("selection.copy"); sequences: window.keysOf("selection.copy"); onActivated: window.runAction("selection.copy") }
+    Shortcut { enabled: window.actionAllowed("selection.paste"); sequences: window.keysOf("selection.paste"); onActivated: window.runAction("selection.paste") }
+    Shortcut { enabled: window.actionAllowed("selection.cut"); sequences: window.keysOf("selection.cut"); onActivated: window.runAction("selection.cut") }
+    Shortcut { enabled: window.actionAllowed("selection.duplicate"); sequences: window.keysOf("selection.duplicate"); onActivated: window.runAction("selection.duplicate") }
+    Shortcut { enabled: window.actionAllowed("selection.nudge-back"); sequences: window.keysOf("selection.nudge-back"); onActivated: window.runAction("selection.nudge-back") }
+    Shortcut { enabled: window.actionAllowed("selection.nudge-forward"); sequences: window.keysOf("selection.nudge-forward"); onActivated: window.runAction("selection.nudge-forward") }
+    Shortcut { enabled: window.actionAllowed("selection.nudge-back-second"); sequences: window.keysOf("selection.nudge-back-second"); onActivated: window.runAction("selection.nudge-back-second") }
+    Shortcut { enabled: window.actionAllowed("selection.nudge-forward-second"); sequences: window.keysOf("selection.nudge-forward-second"); onActivated: window.runAction("selection.nudge-forward-second") }
+    Shortcut { enabled: window.actionAllowed("selection.clear"); sequences: window.keysOf("selection.clear"); onActivated: window.runAction("selection.clear") }
+    Shortcut { enabled: window.actionAllowed("range.cut"); sequences: window.keysOf("range.cut"); onActivated: window.runAction("range.cut") }
+    Shortcut { enabled: window.actionAllowed("timeline.zoom-in"); sequences: window.keysOf("timeline.zoom-in"); onActivated: window.runAction("timeline.zoom-in") }
+    Shortcut { enabled: window.actionAllowed("timeline.zoom-out"); sequences: window.keysOf("timeline.zoom-out"); onActivated: window.runAction("timeline.zoom-out") }
+    Shortcut { enabled: window.actionAllowed("timeline.fit"); sequences: window.keysOf("timeline.fit"); onActivated: window.runAction("timeline.fit") }
+    Shortcut { enabled: window.actionAllowed("view.zoom-in"); sequences: window.keysOf("view.zoom-in"); onActivated: window.runAction("view.zoom-in") }
+    Shortcut { enabled: window.actionAllowed("view.zoom-out"); sequences: window.keysOf("view.zoom-out"); onActivated: window.runAction("view.zoom-out") }
+    Shortcut { enabled: window.actionAllowed("view.fit"); sequences: window.keysOf("view.fit"); onActivated: window.runAction("view.fit") }
+    Shortcut { enabled: window.actionAllowed("add.callout"); sequences: window.keysOf("add.callout"); onActivated: window.runAction("add.callout") }
+    Shortcut { enabled: window.actionAllowed("add.step"); sequences: window.keysOf("add.step"); onActivated: window.runAction("add.step") }
+    Shortcut { enabled: window.actionAllowed("add.highlight"); sequences: window.keysOf("add.highlight"); onActivated: window.runAction("add.highlight") }
+    Shortcut { enabled: window.actionAllowed("add.arrow"); sequences: window.keysOf("add.arrow"); onActivated: window.runAction("add.arrow") }
+    Shortcut { enabled: window.actionAllowed("add.blur"); sequences: window.keysOf("add.blur"); onActivated: window.runAction("add.blur") }
+    Shortcut { enabled: window.actionAllowed("add.zoom"); sequences: window.keysOf("add.zoom"); onActivated: window.runAction("add.zoom") }
+    Shortcut { enabled: window.actionAllowed("add.caption"); sequences: window.keysOf("add.caption"); onActivated: window.runAction("add.caption") }
 
     // The project's history log (ProjectController.history), newest first, with Undo and Redo at hand.
     Dialog {
@@ -4195,30 +4314,10 @@ ApplicationWindow {
         onPlaced: clipId => timeline.selectedClip = clipId
     }
     Shortcut { enabled: paletteDrag.active; sequence: "Escape"; onActivated: paletteDrag.cancel() }
-    Shortcut { enabled: tabs.currentIndex === 1 && !window.typing(); sequences: [StandardKey.Copy]; onActivated: window.copyClip() }
-    Shortcut { enabled: tabs.currentIndex === 1 && !window.typing(); sequences: [StandardKey.Paste]; onActivated: window.pasteClip() }
-    Shortcut { enabled: tabs.currentIndex === 1 && !window.typing(); sequences: [StandardKey.Cut]; onActivated: window.cutClip() }
     // The timeline clip menu's Properties.
     ClipProperties {
         id: clipProperties
         project: project
         anchors.centerIn: parent
     }
-    Shortcut { enabled: tabs.currentIndex === 1 && !window.typing(); sequence: "Ctrl+D"; onActivated: window.duplicateClip() }
-    Shortcut { enabled: tabs.currentIndex === 1; sequences: [StandardKey.ZoomIn, "Ctrl+=", "="]; onActivated: timeline.zoomIn() }
-    Shortcut { enabled: tabs.currentIndex === 1; sequences: [StandardKey.ZoomOut, "-"]; onActivated: timeline.zoomOut() }
-    Shortcut { enabled: tabs.currentIndex === 1; sequences: ["Ctrl+0", "0"]; onActivated: timeline.zoomToFit() }
-    // The canvas view (the preview): zoom about its middle, and fit.
-    Shortcut { enabled: tabs.currentIndex === 1; sequences: ["Ctrl+Shift+=", "Ctrl+Shift++"]; onActivated: preview.zoomAt(1.25, preview.width / 2, preview.height / 2) }
-    Shortcut { enabled: tabs.currentIndex === 1; sequences: ["Ctrl+Shift+-", "Ctrl+Shift+_"]; onActivated: preview.zoomAt(1 / 1.25, preview.width / 2, preview.height / 2) }
-    Shortcut { enabled: tabs.currentIndex === 1; sequences: ["Ctrl+Shift+1", "Ctrl+Shift+!"]; onActivated: preview.fitView() }
-    Shortcut { sequences: [StandardKey.HelpContents, "F1"]; onActivated: shortcutsDialog.open() }
-    Shortcut { sequences: [StandardKey.Undo]; onActivated: project.undo() }
-    Shortcut { sequences: [StandardKey.Redo, "Ctrl+Y"]; onActivated: project.redo() }
-    Shortcut { sequences: [StandardKey.Save]; onActivated: window.saveProject() }
-    Shortcut { sequences: [StandardKey.Open]; onActivated: window.askOpen() }
-    Shortcut { sequences: [StandardKey.New]; onActivated: window.askNew() }
-    Shortcut { sequences: [StandardKey.SaveAs, "Ctrl+Shift+S"]; onActivated: saveDialog.open() }
-    Shortcut { sequences: ["Ctrl+I"]; onActivated: addDialog.open() }
-    Shortcut { enabled: project.duration > 0 && !exporter.exporting; sequences: ["Ctrl+E"]; onActivated: exportOptions.open() }
 }

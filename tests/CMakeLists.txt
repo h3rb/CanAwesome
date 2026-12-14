@@ -16,7 +16,7 @@ target_link_libraries(canawesome_tests PRIVATE CanAwesome::core CanAwesome::capt
     Catch2::Catch2WithMain)
 target_compile_definitions(canawesome_tests PRIVATE CANAWESOME_BUILTIN_PLUGINS="${CANAWESOME_BUILTIN_PLUGINS}")
 canawesome_set_warnings(canawesome_tests)
-target_sources(canawesome_tests PRIVATE core/TransitionsTest.cpp core/PausesTest.cpp core/ModifiersTest.cpp)
+target_sources(canawesome_tests PRIVATE core/TransitionsTest.cpp core/PausesTest.cpp core/ModifiersTest.cpp core/ControlsTest.cpp)
 # The Linux webcam's pixel conversion and mode choice (internal to the capture library).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(JPEG REQUIRED)
