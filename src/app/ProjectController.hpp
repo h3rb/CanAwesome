@@ -326,8 +326,17 @@ private:
     // A recording's webcam is a second video track in the same file. Copies it once (no re-encoding) into
     // "<name> webcam.mkv" beside the recording and puts it on a video track just above `screenTrack`, as a
     // picture in the bottom right corner, in step with the screen clip at `start` that is `seconds` long.
-    // Part of the caller's undo group. Does nothing for a file without one.
-    void addWebcams(const QString& path, const QString& screenTrack, double start, double seconds);
+    // Part of the caller's undo group. Does nothing for a file without one. Returns the webcam clips.
+    QStringList addWebcams(const QString& path, const QString& screenTrack, double start, double seconds);
+    // A recording's speakers (what the speakers played) are a marked audio track in the same file. Copies it
+    // once (no re-encoding) into "<name> speakers.mka" beside the recording; empty when the file has none or
+    // the copy fails. Its media is then added with speakersApart, so the screen clip leaves that sound out.
+    QString speakersFileFor(const QString& path, double* offset);
+    // The rest of a take after its screen clip (`screenClip` on `screenTrack` at `start`, `seconds` long): its
+    // webcams, its speakers file (from speakersFileFor, `speakersOffset` seconds after the file's start) on an
+    // audio track of its own, all pinned to the screen clip so they stay in step. Part of the caller's undo group.
+    void addTakeParts(const QString& path, const QString& screenClip, const QString& screenTrack, double start, double seconds,
+                      const QString& speakers, double speakersOffset, bool video);
     void setError(const QString& e);
     // A new journal whose base is the project as it is now (after new, open, save or a recovery).
     void restartJournal();

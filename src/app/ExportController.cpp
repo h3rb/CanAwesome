@@ -106,6 +106,7 @@ std::vector<render::ExportClip> ExportController::clipsOf(const core::Project& p
             e.fadeOutNs = c.fadeOut * kNsPerUs;
             e.denoise = c.denoise;
             e.clarity = c.clarity;
+            e.skipSpeakers = m->speakersApart;
             if (const auto tr = transitions.find(c.id); tr != transitions.end() && e.video) {
                 e.transitionIn = tr->second.in.type;
                 e.transitionInNs = tr->second.in.duration * kNsPerUs;

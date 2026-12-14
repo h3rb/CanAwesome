@@ -17,6 +17,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <map>
 #include <stdexcept>
 
 namespace canawesome::core {
@@ -113,6 +114,8 @@ Json clipJson(const Clip& c)
     if (c.clarity != 0) j["clarity"] = c.clarity;
     if (c.speed != 1.0) j["speed"] = c.speed;
     if (c.freeze) j["freeze"] = true;
+    if (!c.link.empty()) j["link"] = c.link;
+    if (c.unpinned) j["unpinned"] = true;
     return j;
 }
 
@@ -135,8 +138,94 @@ Clip clipFromJson(const Json& c)
     clip.clarity = std::clamp(c.value("clarity", 0.0), 0.0, 1.0);
     clip.speed = std::clamp(c.value("speed", 1.0), kMinSpeed, kMaxSpeed);
     clip.freeze = clip.plugin.empty() && c.value("freeze", false);
+    clip.link = c.value("link", std::string());
+    clip.unpinned = !clip.link.empty() && c.value("unpinned", false);
     return clip;
 }
+
+// The ids of the other clips pinned with `c`: none when it is not pinned.
+std::vector<std::string> partnersOf(const Project& p, const Clip& c)
+{
+    std::vector<std::string> out;
+    if (!c.pinned()) return out;
+    for (const auto& t : p.tracks)
+        for (const auto& o : t.clips)
+            if (o.id != c.id && o.pinned() && o.link == c.link) out.push_back(o.id);
+    return out;
+}
+
+// Takes clip `id` off its track: the clip, and the track it was on.
+struct Taken {
+    Clip clip;
+    Track* track;
+};
+Taken takeOut(Project& p, const std::string& id)
+{
+    const ClipRef ref = clipById(p, id);
+    Taken t{std::move(ref.clip()), ref.track};
+    ref.track->clips.erase(ref.track->clips.begin() + static_cast<std::ptrdiff_t>(ref.index));
+    return t;
+}
+
+// Moves one edge of `c` (off its track) to timeline time `to`. A clip that follows one pinned to it (`follow`)
+// stops where its media does instead of refusing; either refuses to leave less than 1 ms.
+void trimClip(const Project& p, Clip& c, bool startEdge, Micros to, bool follow)
+{
+    const auto tooShort = [&] {
+        refuse(follow ? "the trim would leave less than 1 ms of " + c.id + ", pinned to this clip" : std::string("trim would leave less than 1 ms"));
+    };
+    if (!c.plugin.empty()) {
+        // No media to run out of: either edge moves freely. Moving the start later skips that much of
+        // the animation; moving it earlier starts the animation there (in never goes below 0).
+        const Micros start = startEdge ? std::max<Micros>(0, to) : c.start;
+        const Micros end = startEdge ? c.end() : to;
+        if (end - start < kMinClip) tooShort();
+        c.in = std::max<Micros>(0, c.in + (start - c.start));
+        c.start = start;
+        c.duration = end - start;
+        return;
+    }
+    const Media& m = mediaFor(p, c);
+    if (startEdge) {
+        // The start edge moves on the timeline and in the media together; the end stays put.
+        Micros shift = to - c.start;
+        if (c.in + c.sourceSpan(shift) < 0) {
+            if (!follow) refuse("the media starts " + std::to_string(toSeconds(c.in)) + " s before this clip's start");
+            shift = -static_cast<Micros>(std::floor(static_cast<double>(c.in) / c.speed));
+        }
+        if (c.start + shift < 0) {
+            if (!follow) refuse("a clip cannot start before 0 s");
+            shift = -c.start;
+        }
+        if (c.duration - shift < kMinClip) tooShort();
+        c.in += c.sourceSpan(shift);
+        c.start += shift;
+        c.duration -= shift;
+    } else {
+        Micros duration = to - c.start;
+        if (c.in + c.sourceSpan(duration) > m.duration) {
+            const Micros fits = static_cast<Micros>(std::floor(static_cast<double>(m.duration - c.in) / c.speed));
+            if (!follow) refuse("the media ends at " + std::to_string(toSeconds(c.start + static_cast<Micros>(std::llround(static_cast<double>(m.duration - c.in) / c.speed)))) + " s");
+            duration = fits;
+        }
+        if (duration < kMinClip) tooShort();
+        c.duration = duration;
+    }
+}
+
+// New link ids for the right halves of clips split in one step, so each half stays pinned to the matching
+// halves and not to the other side of the split.
+struct Relinker {
+    Project& p;
+    std::map<std::string, std::string> fresh;
+    std::string operator()(const std::string& link)
+    {
+        if (link.empty()) return link;
+        auto [it, added] = fresh.try_emplace(link);
+        if (added) it->second = newId(p, 'k');
+        return it->second;
+    }
+};
 
 // Puts a new track on top of the tracks that make the picture: before the composite divider, if there is one.
 Track& insertBeforeDivider(Project& p, Track t)
@@ -433,6 +522,7 @@ Json Project::toJson() const
     for (const auto& m : media) {
         Json mj = {{"id", m.id}, {"path", m.path}, {"duration", toSeconds(m.duration)}, {"video", m.video}, {"audio", m.audio}};
         if (!m.kind.empty()) mj["kind"] = m.kind;
+        if (m.speakersApart) mj["speakersApart"] = true;
         j["media"].push_back(std::move(mj));
     }
     for (const auto& t : tracks) {
@@ -482,7 +572,8 @@ Project Project::fromJson(const Json& j)
         sortMarkers(p);
         for (const auto& m : j.at("media")) {
             p.media.push_back({m.at("id").get<std::string>(), m.at("path").get<std::string>(), toMicros(m.at("duration")),
-                               m.value("video", true), m.value("audio", false), m.value("kind", std::string())});
+                               m.value("video", true), m.value("audio", false), m.value("kind", std::string()),
+                               m.value("speakersApart", false)});
         }
         for (const auto& tj : j.at("tracks")) {
             Track t;
@@ -521,6 +612,7 @@ std::string insertTime(Project& p, Micros at, Micros d, bool holdPictures, const
         return m != nullptr && m->video;
     };
     std::string frozen;
+    Relinker relink{p, {}};
     for (Track& t : p.tracks) {
         std::vector<Clip> out;
         for (Clip& c : t.clips) {
@@ -554,6 +646,7 @@ std::string insertTime(Project& p, Micros at, Micros d, bool holdPictures, const
                 right.start = at + d;
                 right.duration = c.end() - at;
                 right.fadeIn = 0;
+                right.link = relink(c.link);
                 if (right.params.is_object()) right.params.erase("transition");
                 const bool picture = holdPictures && t.kind == "video" && showsVideo(c);
                 Clip hold = c;
@@ -568,6 +661,8 @@ std::string insertTime(Project& p, Micros at, Micros d, bool holdPictures, const
                     hold.start = at;
                     hold.duration = d;
                     hold.freeze = true;
+                    hold.link.clear(); // the held picture is pinned to nothing
+                    hold.unpinned = false;
                     hold.fadeIn = 0;
                     hold.fadeOut = 0;
                     if (hold.params.is_object()) {
@@ -597,14 +692,16 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                           "timeline: it waits in the project's media until a clip uses it",
              schema(R"({"type":"object","properties":{"path":{"type":"string","minLength":1},
                         "duration":{"type":"number","minimum":0.001},"video":{"type":"boolean","default":true},
-                        "audio":{"type":"boolean","default":false},"kind":{"enum":["","captions","font","model"],"default":""}},
+                        "audio":{"type":"boolean","default":false},"kind":{"enum":["","captions","font","model"],"default":""},
+                        "speakersApart":{"type":"boolean","default":false}},
                         "required":["path"],"additionalProperties":false})")},
             [&p](const Json& a) {
                 return changing(p, [&] {
                     const std::string kind = a["kind"].get<std::string>();
                     if (kind.empty() && !a.contains("duration")) refuse("a file with pictures or sound needs its duration");
                     Media m{newId(p, 'm'), a["path"].get<std::string>(), kind.empty() ? toMicros(a["duration"]) : 0,
-                            kind.empty() && a["video"].get<bool>(), kind.empty() && a["audio"].get<bool>(), kind};
+                            kind.empty() && a["video"].get<bool>(), kind.empty() && a["audio"].get<bool>(), kind,
+                            kind.empty() && a["speakersApart"].get<bool>()};
                     p.media.push_back(m);
                     return Json{{"id", m.id}};
                 });
@@ -697,7 +794,8 @@ void addTimelineCommands(CommandBus& bus, Project& p)
             });
 
     bus.add({"track.close-gaps", "Close the gaps between a track's clips: each clip moves earlier to start where the one "
-                                 "before it ends. The first clip stays where it is; other tracks do not move",
+                                 "before it ends. The first clip stays where it is; other tracks do not move, but for the "
+                                 "clips pinned to one that does",
              schema(R"({"type":"object","properties":{"track":{"type":"string"}},"required":["track"],"additionalProperties":false})")},
             [&p](const Json& a) {
                 CommandResult r = changing(p, [&] {
@@ -709,14 +807,25 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     Micros before = 0; // where the track ended, so the time closed is how much earlier it ends now
                     for (const Clip* c : order) before = std::max(before, c->end());
                     Micros end = order.empty() ? 0 : order.front()->start;
+                    // Clips on other tracks pinned to one that moves go with it, by as much.
+                    std::map<std::string, Micros> follow;
                     for (Clip* c : order) {
                         if (c->start > end) {
+                            const Micros by = end - c->start;
+                            for (const auto& o : partnersOf(p, *c)) follow.try_emplace(o, by);
                             c->start = end;
                             ++moved;
                         }
                         end = std::max(end, c->end());
                     }
                     if (moved == 0) refuse("this track has no gaps between its clips");
+                    std::vector<Taken> others;
+                    for (const auto& [id, by] : follow) {
+                        if (clipById(p, id).track == &t) continue; // already closed up with this track
+                        others.push_back(takeOut(p, id));
+                        others.back().clip.start = std::max<Micros>(0, others.back().clip.start + by);
+                    }
+                    for (Taken& o : others) place(*o.track, std::move(o.clip));
                     return Json{{"moved", moved}, {"closed", toSeconds(before - end)}};
                 });
                 r.label = "Close gaps";
@@ -784,18 +893,28 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 });
             });
 
-    bus.add({"clip.move", "Move clip",
+    bus.add({"clip.move", "Move clip; the clips pinned to it move by as much, each on its own track",
              schema(R"({"type":"object","properties":{"clip":{"type":"string"},"start":{"type":"number","minimum":0},
                         "track":{"type":"string"}},"required":["clip","start"],"additionalProperties":false})")},
             [&p](const Json& a) {
                 return changing(p, [&] {
-                    const ClipRef ref = clipById(p, a["clip"].get<std::string>());
-                    Clip c = ref.clip();
+                    const std::string id = a["clip"].get<std::string>();
+                    const ClipRef ref = clipById(p, id);
+                    const Micros delta = toMicros(a["start"]) - ref.clip().start;
+                    const std::vector<std::string> partners = partnersOf(p, ref.clip());
                     Track& to = a.contains("track") ? trackById(p, a["track"].get<std::string>()) : *ref.track;
-                    ref.track->clips.erase(ref.track->clips.begin() + static_cast<std::ptrdiff_t>(ref.index));
-                    c.start = toMicros(a["start"]);
-                    Json out = clipJson(c);
-                    place(to, std::move(c));
+                    // All of them off their tracks first, so they cannot be in each other's way.
+                    Taken self = takeOut(p, id);
+                    std::vector<Taken> others;
+                    for (const auto& o : partners) others.push_back(takeOut(p, o));
+                    self.clip.start += delta;
+                    Json out = clipJson(self.clip);
+                    place(to, std::move(self.clip));
+                    for (Taken& o : others) {
+                        o.clip.start += delta;
+                        if (o.clip.start < 0) refuse(o.clip.id + ", pinned to this clip, would start before 0 s");
+                        place(*o.track, std::move(o.clip));
+                    }
                     return out;
                 });
             });
@@ -811,6 +930,8 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     Track& to = a.contains("track") ? trackById(p, a["track"].get<std::string>()) : *ref.track;
                     c.start = a.contains("start") ? toMicros(a["start"]) : c.end();
                     c.id = newId(p, 'c');
+                    c.link.clear(); // a copy is pinned to nothing
+                    c.unpinned = false;
                     Json out = clipJson(c);
                     place(to, std::move(c));
                     return out;
@@ -849,6 +970,8 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     Track& to = trackById(p, a["track"].get<std::string>());
                     if (a.contains("start")) c.start = toMicros(a["start"]);
                     c.id = newId(p, 'c');
+                    c.link.clear(); // a pasted clip is pinned to nothing
+                    c.unpinned = false;
                     Json out = clipJson(c);
                     place(to, std::move(c));
                     return out;
@@ -857,109 +980,148 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 return r;
             });
 
-    bus.add({"clip.trim", "Trim clip",
+    bus.add({"clip.trim", "Trim clip; the clips pinned to it have the same edge moved by as much (each as far as its media goes)",
              schema(R"({"type":"object","properties":{"clip":{"type":"string"},"edge":{"enum":["start","end"]},
                         "to":{"type":"number","minimum":0}},"required":["clip","edge","to"],"additionalProperties":false})")},
             [&p](const Json& a) {
                 return changing(p, [&] {
-                    const ClipRef ref = clipById(p, a["clip"].get<std::string>());
-                    Clip c = ref.clip();
+                    const std::string id = a["clip"].get<std::string>();
+                    const bool startEdge = a["edge"] == "start";
                     const Micros to = toMicros(a["to"]);
-                    if (!c.plugin.empty()) {
-                        // No media to run out of: either edge moves freely. Moving the start later skips that much of
-                        // the animation; moving it earlier starts the animation there (in never goes below 0).
-                        const Micros start = a["edge"] == "start" ? to : c.start;
-                        const Micros end = a["edge"] == "start" ? c.end() : to;
-                        if (end - start < kMinClip) refuse("trim would leave less than 1 ms");
-                        c.in = std::max<Micros>(0, c.in + (start - c.start));
-                        c.start = start;
-                        c.duration = end - start;
-                        Track& t = *ref.track;
-                        t.clips.erase(t.clips.begin() + static_cast<std::ptrdiff_t>(ref.index));
-                        Json out = clipJson(c);
-                        place(t, std::move(c));
-                        return out;
+                    const ClipRef ref = clipById(p, id);
+                    const Micros delta = to - (startEdge ? ref.clip().start : ref.clip().end());
+                    const std::vector<std::string> partners = partnersOf(p, ref.clip());
+                    Taken self = takeOut(p, id);
+                    std::vector<Taken> others;
+                    for (const auto& o : partners) others.push_back(takeOut(p, o));
+                    trimClip(p, self.clip, startEdge, to, false);
+                    Json out = clipJson(self.clip);
+                    place(*self.track, std::move(self.clip));
+                    for (Taken& o : others) {
+                        trimClip(p, o.clip, startEdge, (startEdge ? o.clip.start : o.clip.end()) + delta, true);
+                        place(*o.track, std::move(o.clip));
                     }
-                    const Media& m = mediaFor(p, c);
-                    if (a["edge"] == "start") {
-                        // The start edge moves on the timeline and in the media together; the end stays put.
-                        const Micros shift = to - c.start;
-                        if (c.in + c.sourceSpan(shift) < 0) refuse("the media starts " + std::to_string(toSeconds(c.in)) + " s before this clip's start");
-                        if (c.duration - shift < kMinClip) refuse("trim would leave less than 1 ms");
-                        c.in += c.sourceSpan(shift);
-                        c.start = to;
-                        c.duration -= shift;
-                    } else {
-                        const Micros duration = to - c.start;
-                        if (duration < kMinClip) refuse("trim would leave less than 1 ms");
-                        if (c.in + c.sourceSpan(duration) > m.duration) {
-                            refuse("the media ends at " + std::to_string(toSeconds(c.start + static_cast<Micros>(std::llround(static_cast<double>(m.duration - c.in) / c.speed)))) + " s");
-                        }
-                        c.duration = duration;
-                    }
-                    Track& t = *ref.track;
-                    t.clips.erase(t.clips.begin() + static_cast<std::ptrdiff_t>(ref.index));
-                    Json out = clipJson(c);
-                    place(t, std::move(c));
                     return out;
                 });
             });
 
-    bus.add({"clip.split", "Split clip",
+    bus.add({"clip.split", "Split clip; the clips pinned to it that play at `at` split there too, and the right halves stay "
+                           "pinned to each other",
              schema(R"({"type":"object","properties":{"clip":{"type":"string"},"at":{"type":"number","minimum":0}},
                         "required":["clip","at"],"additionalProperties":false})")},
             [&p](const Json& a) {
                 return changing(p, [&] {
-                    const ClipRef ref = clipById(p, a["clip"].get<std::string>());
-                    Clip& first = ref.clip();
+                    const std::string id = a["clip"].get<std::string>();
                     const Micros at = toMicros(a["at"]);
-                    if (at - first.start < kMinClip || first.end() - at < kMinClip) refuse("split point must be inside the clip");
-                    Clip second = first;
-                    second.id = newId(p, 'c');
-                    second.start = at;
-                    second.in = first.sourceAt(at);
-                    second.duration = first.end() - at;
-                    second.fadeIn = 0;
-                    if (second.params.is_object()) second.params.erase("transition"); // it stays at the clip's start
-                    if (first.params.is_object()) first.params.erase("transitionOut"); // and this one at its end
-                    // A caption's timed words go with the half they are spoken in.
-                    if (const std::vector<CaptionWord> words = captionWords(first); !words.empty()) {
-                        std::vector<CaptionWord> left, right;
-                        for (const CaptionWord& w : words) (w.start < at ? left : right).push_back(w);
-                        if (!left.empty() && !right.empty()) {
-                            setCaptionWords(second, right);
-                            setCaptionWords(first, left);
-                        }
+                    const ClipRef ref = clipById(p, id);
+                    {
+                        const Clip& c = ref.clip();
+                        if (at - c.start < kMinClip || c.end() - at < kMinClip) refuse("split point must be inside the clip");
                     }
-                    first.duration = at - first.start;
-                    first.fadeOut = 0;
-                    Json out = {{"left", first.id}, {"right", second.id}};
-                    place(*ref.track, std::move(second));
+                    std::vector<std::string> ids{id};
+                    for (const auto& o : partnersOf(p, ref.clip())) {
+                        const ClipRef partner = clipById(p, o);
+                        const Clip& c = partner.clip();
+                        if (at - c.start >= kMinClip && c.end() - at >= kMinClip) ids.push_back(o);
+                    }
+                    const std::string rightLink = ref.clip().pinned() ? newId(p, 'k') : ref.clip().link;
+                    Json out;
+                    for (const auto& cid : ids) {
+                        const ClipRef r = clipById(p, cid);
+                        Clip& first = r.clip();
+                        Clip second = first;
+                        second.id = newId(p, 'c');
+                        second.start = at;
+                        second.in = first.sourceAt(at);
+                        second.duration = first.end() - at;
+                        second.fadeIn = 0;
+                        if (first.pinned()) second.link = rightLink;
+                        if (second.params.is_object()) second.params.erase("transition"); // it stays at the clip's start
+                        if (first.params.is_object()) first.params.erase("transitionOut"); // and this one at its end
+                        // A caption's timed words go with the half they are spoken in.
+                        if (const std::vector<CaptionWord> words = captionWords(first); !words.empty()) {
+                            std::vector<CaptionWord> left, right;
+                            for (const CaptionWord& w : words) (w.start < at ? left : right).push_back(w);
+                            if (!left.empty() && !right.empty()) {
+                                setCaptionWords(second, right);
+                                setCaptionWords(first, left);
+                            }
+                        }
+                        first.duration = at - first.start;
+                        first.fadeOut = 0;
+                        if (cid == id) out = {{"left", first.id}, {"right", second.id}};
+                        place(*r.track, std::move(second));
+                    }
                     return out;
                 });
             });
 
-    bus.add({"clip.delete", "Delete clip; with ripple, the clips after it on its track move earlier to close the gap",
+    bus.add({"clip.delete", "Delete clip, and the clips pinned to it; with ripple, the clips after each one on its track move "
+                            "earlier to close the gap",
              schema(R"({"type":"object","properties":{"clip":{"type":"string"},"ripple":{"type":"boolean","default":false}},
                         "required":["clip"],"additionalProperties":false})")},
             [&p](const Json& a) {
                 const bool ripple = a.value("ripple", false);
                 CommandResult r = changing(p, [&] {
-                    const ClipRef ref = clipById(p, a["clip"].get<std::string>());
-                    const Micros end = ref.track->clips[ref.index].end();
-                    const Micros length = ref.track->clips[ref.index].duration;
-                    ref.track->clips.erase(ref.track->clips.begin() + static_cast<std::ptrdiff_t>(ref.index));
+                    const std::string id = a["clip"].get<std::string>();
+                    std::vector<std::string> ids{id};
+                    for (const auto& o : partnersOf(p, clipById(p, id).clip())) ids.push_back(o);
                     int moved = 0;
-                    if (ripple) {
-                        for (Clip& c : ref.track->clips) {
-                            if (c.start < end) continue;
+                    // Every track closes up by the clip's own length, so what follows on the tracks of the clips
+                    // pinned to it stays in step with what follows it.
+                    const Micros length = clipById(p, id).clip().duration;
+                    for (const auto& cid : ids) {
+                        Taken gone = takeOut(p, cid);
+                        if (!ripple) continue;
+                        for (Clip& c : gone.track->clips) {
+                            if (c.start < gone.clip.end()) continue;
                             c.start -= length;
                             ++moved;
+                            if (c.start < 0) refuse("the clips after " + cid + " would move before 0 s: unpin it to delete it alone");
+                        }
+                        for (std::size_t i = 1; i < gone.track->clips.size(); ++i) {
+                            if (gone.track->clips[i].start < gone.track->clips[i - 1].end())
+                                refuse("closing the gap would overlap clips on " + gone.track->id + ": unpin " + cid + " to delete it alone");
                         }
                     }
-                    return Json{{"moved", moved}};
+                    return Json{{"moved", moved}, {"deleted", static_cast<int>(ids.size())}};
                 });
                 if (ripple) r.label = "Ripple delete clip";
+                return r;
+            });
+
+    bus.add({"clip.pin", "Pin a clip to the rest of its take again (pinned: true), or unpin it (false) so it moves, trims and "
+                         "splits on its own. Only a clip that was pinned (one with a link) can be",
+             schema(R"({"type":"object","properties":{"clip":{"type":"string"},"pinned":{"type":"boolean"}},
+                        "required":["clip","pinned"],"additionalProperties":false})")},
+            [&p](const Json& a) {
+                const bool pin = a["pinned"].get<bool>();
+                CommandResult r = changing(p, [&] {
+                    Clip& c = clipById(p, a["clip"].get<std::string>()).clip();
+                    if (c.link.empty()) refuse(c.id + " is not pinned to anything");
+                    if (c.unpinned == !pin) refuse(c.id + (pin ? " is already pinned" : " is already unpinned"));
+                    c.unpinned = !pin;
+                    return clipJson(c);
+                });
+                r.label = pin ? "Pin clip" : "Unpin clip";
+                return r;
+            });
+
+    bus.add({"clip.link", "Pin clips to each other (two or more, on different tracks): from then on moving, trimming, splitting, "
+                          "deleting or changing the speed of one does the same to the others. Each leaves what it was pinned to",
+             schema(R"({"type":"object","properties":{"clips":{"type":"array","items":{"type":"string"},"minItems":2}},
+                        "required":["clips"],"additionalProperties":false})")},
+            [&p](const Json& a) {
+                CommandResult r = changing(p, [&] {
+                    const std::string link = newId(p, 'k');
+                    for (const auto& id : a["clips"]) {
+                        Clip& c = clipById(p, id.get<std::string>()).clip();
+                        c.link = link;
+                        c.unpinned = false;
+                    }
+                    return Json{{"link", link}};
+                });
+                r.label = "Pin clips";
                 return r;
             });
 
@@ -976,6 +1138,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     if (to - from < kMinClip) refuse("to must be after from");
                     const Micros gap = to - from;
                     int cut = 0;
+                    Relinker relink{p, {}};
                     for (auto& track : p.tracks) {
                         std::vector<Clip> kept;
                         for (Clip& c : track.clips) {
@@ -1015,7 +1178,10 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                             const bool hasRight = c.end() - to >= kMinClip;
                             if (hasRight) {
                                 Clip right = c;
-                                if (hasLeft) right.id = newId(p, 'c');
+                                if (hasLeft) {
+                                    right.id = newId(p, 'c');
+                                    right.link = relink(c.link);
+                                }
                                 right.in = c.sourceAt(to);
                                 right.start = from;
                                 right.duration = c.end() - to;
@@ -1175,16 +1341,38 @@ void addTimelineCommands(CommandBus& bus, Project& p)
     bus.add({"clip.set-speed",
              "Play a media clip faster or slower: speed 2 plays it twice as fast, so it takes half as long on the "
              "timeline. It keeps its start and the part of the media it shows; the clips after it on its track move "
-             "by the change in length, so they stay where they were relative to it",
+             "by the change in length, so they stay where they were relative to it. The media clips pinned to it get the "
+             "same speed, so they stay in step",
              schema(R"({"type":"object","properties":{"clip":{"type":"string"},"speed":{"type":"number","minimum":0.25,"maximum":16}},
                         "required":["clip","speed"],"additionalProperties":false})")},
             [&p](const Json& a) {
                 return changing(p, [&] {
-                    const ClipRef ref = clipById(p, a["clip"].get<std::string>());
-                    Clip& c = ref.clip();
-                    if (!c.plugin.empty()) refuse(c.id + " is not a media clip");
-                    if (c.freeze) refuse(c.id + " is a freeze frame: it has no speed");
                     const double speed = a["speed"].get<double>();
+                    const std::string id = a["clip"].get<std::string>();
+                    {
+                        const ClipRef speedTarget = clipById(p, id);
+                        const Clip& c = speedTarget.clip();
+                        if (!c.plugin.empty()) refuse(c.id + " is not a media clip");
+                        if (c.freeze) refuse(c.id + " is a freeze frame: it has no speed");
+                    }
+                    for (const auto& o : partnersOf(p, clipById(p, id).clip())) {
+                        const ClipRef ref = clipById(p, o);
+                        Clip& c = ref.clip();
+                        if (!c.plugin.empty() || c.freeze) continue;
+                        const Micros source = c.sourceSpan(c.duration);
+                        const Micros oldEnd = c.end();
+                        const Micros duration = std::max<Micros>(kMinClip, static_cast<Micros>(std::llround(static_cast<double>(source) / speed)));
+                        const Micros change = duration - c.duration;
+                        c.speed = speed;
+                        c.duration = duration;
+                        c.fadeIn = std::min(c.fadeIn, duration);
+                        c.fadeOut = std::min(c.fadeOut, duration);
+                        for (std::size_t i = ref.index + 1; i < ref.track->clips.size(); ++i) {
+                            if (ref.track->clips[i].start >= oldEnd) ref.track->clips[i].start += change;
+                        }
+                    }
+                    const ClipRef ref = clipById(p, id);
+                    Clip& c = ref.clip();
                     const Micros source = c.sourceSpan(c.duration);
                     const Micros oldEnd = c.end();
                     const Micros duration = std::max<Micros>(kMinClip, static_cast<Micros>(std::llround(static_cast<double>(source) / speed)));
@@ -1271,6 +1459,8 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     const Media& m = mediaFor(p, video);
                     if (!m.audio) refuse(id + " has no sound");
                     if (video.volume == 0) refuse(id + " is silent: its sound may already be on its own track");
+                    // The picture and its sound stay pinned together (to the rest of the take, when pinned to one).
+                    if (video.link.empty()) video.link = newId(p, 'k');
                     Clip sound = video;
                     sound.id = newId(p, 'c');
                     sound.params = Json::object(); // keyframes, cursor and transitions are the picture's

@@ -28,6 +28,11 @@ std::vector<ExtraVideo> extraVideoTracks(const std::string&)
     return {};
 }
 
+SpeakersTrack speakersTrack(const std::string&)
+{
+    return {};
+}
+
 void extractTrack(const std::string&, int, const std::string&)
 {
     throw std::runtime_error("this build has no FFmpeg, so it cannot read recordings");

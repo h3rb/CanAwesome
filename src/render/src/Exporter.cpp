@@ -139,7 +139,19 @@ ExportResult exportWav(const std::vector<ExportClip>& clips, const ExportOptions
             }
         }
         if (!it->second) continue;
-        mixClips.push_back({c.path, c.startNs, c.inNs, c.durationNs, c.volume, c.fadeInNs, c.fadeOutNs, c.denoise, c.speed});
+        media::MixClip m;
+        m.path = c.path;
+        m.startNs = c.startNs;
+        m.inNs = c.inNs;
+        m.durationNs = c.durationNs;
+        m.volume = c.volume;
+        m.fadeInNs = c.fadeInNs;
+        m.fadeOutNs = c.fadeOutNs;
+        m.clarity = c.clarity;
+        m.denoise = c.denoise;
+        m.speed = c.speed;
+        m.skipSpeakers = c.skipSpeakers;
+        mixClips.push_back(std::move(m));
         ducked.push_back(c.duck);
     }
     if (mixClips.empty()) throw std::runtime_error("nothing to hear: no clip in that range has sound");
@@ -438,7 +450,19 @@ ExportResult exportTimeline(const std::vector<ExportClip>& clips, const ExportOp
     std::vector<media::MixClip> mixClips;
     for (std::size_t i : audioClips) {
         const auto& c = clips[i];
-        mixClips.push_back({c.path, c.startNs, c.inNs, c.durationNs, c.volume, c.fadeInNs, c.fadeOutNs, c.clarity, c.denoise, c.speed});
+        media::MixClip m;
+        m.path = c.path;
+        m.startNs = c.startNs;
+        m.inNs = c.inNs;
+        m.durationNs = c.durationNs;
+        m.volume = c.volume;
+        m.fadeInNs = c.fadeInNs;
+        m.fadeOutNs = c.fadeOutNs;
+        m.clarity = c.clarity;
+        m.denoise = c.denoise;
+        m.speed = c.speed;
+        m.skipSpeakers = c.skipSpeakers;
+        mixClips.push_back(std::move(m));
     }
     if (audio != nullptr && options.loudness < 0) {
         std::vector<bool> duck;

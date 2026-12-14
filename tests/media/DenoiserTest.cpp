@@ -115,7 +115,7 @@ TEST_CASE("a gentle setting removes less")
 TEST_CASE("the mixer removes a clip's noise without moving its sound, also after a jump")
 {
     const std::vector<float> signal = hissAndTone();
-    auto open = [&signal](const std::string&, int, int channels) -> std::unique_ptr<AudioReader> {
+    auto open = [&signal](const std::string&, int, int channels, bool) -> std::unique_ptr<AudioReader> {
         return std::make_unique<SignalReader>(signal, channels);
     };
     MixClip clip{"a", 0, 0, 3'000'000'000, 1.0, 0, 0};

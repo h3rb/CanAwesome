@@ -26,6 +26,7 @@ struct MixClip {
     double denoise = 0;          // noise removal strength, 0 (off) to 1 (Denoiser)
     double speed = 1.0;          // 2 plays the file twice as fast
     bool keepPitch = true;       // at another speed, voices keep their pitch (false: higher or lower, like a tape)
+    bool skipSpeakers = false;   // the file's speakers stream plays from a file of its own (AudioReader::open)
 };
 
 // Mixes the timeline's sound: every clip's audio at its place, with its noise removed if asked, its volume
@@ -34,7 +35,7 @@ struct MixClip {
 // the export (which reads every sample once) and by preview playback (which seeks on every play and jump).
 class AudioMixer {
 public:
-    using Opener = std::function<std::unique_ptr<AudioReader>(const std::string& path, int sampleRate, int channels)>;
+    using Opener = std::function<std::unique_ptr<AudioReader>(const std::string& path, int sampleRate, int channels, bool skipSpeakers)>;
 
     // `open` makes a reader for a file (default AudioReader::open). A file that cannot be opened is silent.
     explicit AudioMixer(std::vector<MixClip> clips, int sampleRate = 48000, int channels = 2, Opener open = {});

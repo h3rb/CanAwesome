@@ -1072,6 +1072,7 @@ QVariantList ProjectController::soundsNow() const
                                    {QStringLiteral("fadeOut"), seconds(c.fadeOut)},
                                    {QStringLiteral("denoise"), c.denoise},
                                    {QStringLiteral("clarity"), c.clarity},
+                                   {QStringLiteral("skipSpeakers"), m->speakersApart},
                                    {QStringLiteral("muted"), track.muted}});
         }
     }
@@ -1528,6 +1529,8 @@ QVariantList ProjectController::tracksNow() const
                                      {QStringLiteral("transcribe"), !(c.params.is_object() && c.params.value("noTranscribe", false))},
                                      {QStringLiteral("start"), seconds(c.start)},
                                      {QStringLiteral("duration"), seconds(c.duration)},
+                                     {QStringLiteral("link"), QString::fromStdString(c.link)},
+                                     {QStringLiteral("pinned"), c.pinned()},
                                      {QStringLiteral("keyframes"), keyframeList(c)}});
         }
         out.append(QVariantMap{{QStringLiteral("id"), QString::fromStdString(track.id)},
@@ -1897,10 +1900,13 @@ bool ProjectController::addFiles(const QStringList& given)
             failures << QStringLiteral("%1: %2").arg(QFileInfo(path).fileName(), QString::fromUtf8(e.what()));
             continue;
         }
+        double speakersOffset = 0;
+        const QString speakers = probe.audio ? speakersFileFor(path, &speakersOffset) : QString();
         const QVariant media = run(QStringLiteral("media.add"), {{QStringLiteral("path"), path},
                                                                  {QStringLiteral("duration"), probe.seconds},
                                                                  {QStringLiteral("video"), probe.video},
-                                                                 {QStringLiteral("audio"), probe.audio}});
+                                                                 {QStringLiteral("audio"), probe.audio},
+                                                                 {QStringLiteral("speakersApart"), !speakers.isEmpty()}});
         // Sound-only files go on an audio track.
         const QVariant track = media.isValid() ? run(QStringLiteral("track.add"), {{QStringLiteral("name"), QFileInfo(path).completeBaseName()},
                                                                                    {QStringLiteral("kind"), probe.video ? QStringLiteral("video") : QStringLiteral("audio")}})
@@ -1912,7 +1918,8 @@ bool ProjectController::addFiles(const QStringList& given)
         if (!clip.isValid()) failures << QStringLiteral("%1: %2").arg(QFileInfo(path).fileName(), error_);
         else {
             addRecordingMarkers(path, 0, probe.seconds);
-            if (probe.video) addWebcams(path, track.toMap().value(QStringLiteral("id")).toString(), 0, probe.seconds);
+            addTakeParts(path, clip.toMap().value(QStringLiteral("id")).toString(), track.toMap().value(QStringLiteral("id")).toString(), 0,
+                         probe.seconds, speakers, speakersOffset, probe.video);
         }
     }
     bus_.endGroup();
@@ -1951,10 +1958,13 @@ QString ProjectController::addRecording(const QString& given, double at, bool in
     // Room for it first, where something already plays there or later.
     if (insert && at >= 0 && at < duration() && probe.seconds > 0)
         run(QStringLiteral("timeline.insert"), {{QStringLiteral("at"), at}, {QStringLiteral("duration"), probe.seconds}});
+    double speakersOffset = 0;
+    const QString speakers = probe.audio ? speakersFileFor(path, &speakersOffset) : QString();
     const QVariant media = run(QStringLiteral("media.add"), {{QStringLiteral("path"), path},
                                                              {QStringLiteral("duration"), probe.seconds},
                                                              {QStringLiteral("video"), probe.video},
-                                                             {QStringLiteral("audio"), probe.audio}});
+                                                             {QStringLiteral("audio"), probe.audio},
+                                                             {QStringLiteral("speakersApart"), !speakers.isEmpty()}});
     if (media.isValid()) {
         QString track;
         double end = 0;
@@ -1976,7 +1986,7 @@ QString ProjectController::addRecording(const QString& given, double at, bool in
                          .value(QStringLiteral("id"))
                          .toString();
             if (!clipId.isEmpty()) addRecordingMarkers(path, start, probe.seconds);
-            if (!clipId.isEmpty() && probe.video) addWebcams(path, track, start, probe.seconds);
+            if (!clipId.isEmpty()) addTakeParts(path, clipId, track, start, probe.seconds, speakers, speakersOffset, probe.video);
         }
     }
     bus_.endGroup();
@@ -2003,13 +2013,78 @@ void ProjectController::addRecordingMarkers(const QString& path, double start, d
     }
 }
 
-void ProjectController::addWebcams(const QString& path, const QString& screenTrack, double start, double seconds)
+QString ProjectController::speakersFileFor(const QString& path, double* offset)
 {
+    media::SpeakersTrack found;
+    try {
+        found = media::speakersTrack(path.toStdString());
+    } catch (const std::exception&) {
+        return {}; // not a file FFmpeg reads
+    }
+    if (found.stream < 0) return {};
+    const QFileInfo file(path);
+    const QString out = file.absolutePath() + QLatin1Char('/') + file.completeBaseName() + QStringLiteral(" speakers.mka");
+    if (!QFileInfo::exists(out)) {
+        try {
+            media::extractTrack(path.toStdString(), found.stream, out.toStdString());
+        } catch (const std::exception& e) {
+            QFile::remove(out);
+            setError(tr("The speakers' sound in %1 could not be put on a track of its own: %2").arg(file.fileName(), QString::fromUtf8(e.what())));
+            return {};
+        }
+    }
+    if (offset != nullptr) *offset = found.offset;
+    return out;
+}
+
+void ProjectController::addTakeParts(const QString& path, const QString& screenClip, const QString& screenTrack, double start,
+                                     double seconds, const QString& speakers, double speakersOffset, bool video)
+{
+    QStringList take{screenClip};
+    if (video) take << addWebcams(path, screenTrack, start, seconds);
+    if (!speakers.isEmpty()) {
+        Probe probe;
+        try {
+            probe = prober_(speakers);
+        } catch (const std::exception&) {
+            probe.seconds = 0;
+        }
+        // In step with the screen, as the sound was in the recording.
+        const double inPoint = std::max(0.0, -speakersOffset);
+        const double clipStart = start + std::max(0.0, speakersOffset);
+        const double length = std::min(probe.seconds - inPoint, seconds - std::max(0.0, speakersOffset));
+        if (length >= 0.1) {
+            const QVariant media = run(QStringLiteral("media.add"), {{QStringLiteral("path"), speakers},
+                                                                     {QStringLiteral("duration"), probe.seconds},
+                                                                     {QStringLiteral("video"), false},
+                                                                     {QStringLiteral("audio"), true}});
+            const QVariant track = media.isValid() ? run(QStringLiteral("track.add"), {{QStringLiteral("kind"), QStringLiteral("audio")},
+                                                                                       {QStringLiteral("name"), tr("Speakers")}})
+                                                   : QVariant();
+            const QString clip = track.isValid() ? run(QStringLiteral("clip.add"), {{QStringLiteral("track"), track.toMap().value(QStringLiteral("id"))},
+                                                                                   {QStringLiteral("media"), media.toMap().value(QStringLiteral("id"))},
+                                                                                   {QStringLiteral("start"), clipStart},
+                                                                                   {QStringLiteral("in"), inPoint},
+                                                                                   {QStringLiteral("duration"), length}})
+                                                       .toMap()
+                                                       .value(QStringLiteral("id"))
+                                                       .toString()
+                                                 : QString();
+            if (!clip.isEmpty()) take << clip;
+        }
+    }
+    // Pinned: moving, trimming, splitting or deleting one does the same to the rest until it is unpinned.
+    if (take.size() >= 2) run(QStringLiteral("clip.link"), {{QStringLiteral("clips"), take}});
+}
+
+QStringList ProjectController::addWebcams(const QString& path, const QString& screenTrack, double start, double seconds)
+{
+    QStringList added;
     std::vector<media::ExtraVideo> extras;
     try {
         extras = media::extraVideoTracks(path.toStdString());
     } catch (const std::exception&) {
-        return; // not a file FFmpeg reads: no webcam in it either
+        return added; // not a file FFmpeg reads: no webcam in it either
     }
     const QFileInfo file(path);
     int n = 0;
@@ -2063,6 +2138,7 @@ void ProjectController::addWebcams(const QString& path, const QString& screenTra
                                                    .toString()
                                              : QString();
         if (clip.isEmpty()) continue;
+        added << clip;
         const int slot = placedCount++;
         // Picture in picture: 28% of the width, 40 px in from the bottom right corner, rounded and upright; a
         // second webcam to its left, and so on. A track above the first starts in a corner of its own
@@ -2088,6 +2164,7 @@ void ProjectController::addWebcams(const QString& path, const QString& screenTra
                                                   {QStringLiteral("scale"), scale},
                                                   {QStringLiteral("rotation"), -placed.rotationDeg}});
     }
+    return added;
 }
 
 bool ProjectController::hasMedia(const QString& path) const

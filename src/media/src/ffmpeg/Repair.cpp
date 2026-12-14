@@ -8,6 +8,8 @@ extern "C" {
 #include <libavutil/dict.h>
 }
 
+#include "Muxer.hpp"
+
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
@@ -135,6 +137,36 @@ std::vector<ExtraVideo> extraVideoTracks(const std::string& input)
         }
         out.push_back(v);
     }
+    return out;
+}
+
+SpeakersTrack speakersTrack(const std::string& input)
+{
+    AVFormatContext* rawIn = nullptr;
+    check(avformat_open_input(&rawIn, input.c_str(), nullptr, nullptr), "open " + input);
+    std::unique_ptr<AVFormatContext, InputCloser> in(rawIn);
+    check(avformat_find_stream_info(in.get(), nullptr), "read " + input);
+    SpeakersTrack out;
+    for (unsigned i = 0; i < in->nb_streams; ++i) {
+        const AVStream* s = in->streams[i];
+        if (!isSpeakersStream(s)) continue;
+        out.stream = static_cast<int>(i);
+        // From the file's start, where the reader that mixes every stream puts time 0.
+        const double fileStart = in->start_time != AV_NOPTS_VALUE ? static_cast<double>(in->start_time) / AV_TIME_BASE : 0.0;
+        const double start = s->start_time != AV_NOPTS_VALUE ? static_cast<double>(s->start_time) * av_q2d(s->time_base) : fileStart;
+        out.offset = start - fileStart;
+        if (s->duration != AV_NOPTS_VALUE) out.seconds = static_cast<double>(s->duration) * av_q2d(s->time_base);
+        else if (in->duration != AV_NOPTS_VALUE) out.seconds = static_cast<double>(in->duration) / AV_TIME_BASE - out.offset;
+        break;
+    }
+    // A file with nothing else (a speakers file copied out before) is its own track already.
+    bool others = false;
+    for (unsigned i = 0; i < in->nb_streams; ++i) {
+        const AVStream* s = in->streams[i];
+        if (static_cast<int>(i) == out.stream || (s->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0) continue;
+        if (s->codecpar->codec_type == AVMEDIA_TYPE_VIDEO || s->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) others = true;
+    }
+    if (!others) out = {};
     return out;
 }
 

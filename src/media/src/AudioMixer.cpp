@@ -175,7 +175,7 @@ std::int64_t toSamples(std::int64_t ns, int rate)
 AudioMixer::AudioMixer(std::vector<MixClip> clips, int sampleRate, int channels, Opener open)
     : rate_(std::max(1, sampleRate))
     , channels_(std::max(1, channels))
-    , open_(open ? std::move(open) : Opener([](const std::string& path, int r, int c) { return AudioReader::open(path, r, c); }))
+    , open_(open ? std::move(open) : Opener([](const std::string& path, int r, int c, bool skip) { return AudioReader::open(path, r, c, skip); }))
     , limiter_(rate_, channels_)
 {
     std::size_t index = 0;
@@ -207,7 +207,7 @@ void AudioMixer::open(Source& s)
 {
     if (s.reader || s.failed) return;
     try {
-        s.reader = open_(s.clip.path, rate_, channels_);
+        s.reader = open_(s.clip.path, rate_, channels_, s.clip.skipSpeakers);
         s.failed = s.reader == nullptr || s.reader->streams() == 0;
     } catch (const std::exception&) {
         s.failed = true;

@@ -27,6 +27,9 @@ struct Media {
     // to use another way: "captions" (SubRip text), "font" (a font file for text) or "model" (a 3D model,
     // drawn by a model clip on an overlay track). No clip plays these.
     std::string kind;
+    // A recording whose speakers (system audio) stream plays from a file of its own, on a track of its own:
+    // this media's clips leave that stream out. Saved only when on.
+    bool speakersApart = false;
 };
 
 // The kind a file is kept as, by its name: "captions", "font", "model", or "" (pictures and sound).
@@ -59,6 +62,13 @@ struct Clip {
     double speed = 1.0;
     // A freeze frame: shows the frame at `in` for its whole length, with no sound. Saved only when on.
     bool freeze = false;
+    // Pinned clips: the parts of one take (the screen, its speakers track, its webcams) share a link id. Moving,
+    // trimming, splitting, deleting or changing the speed of one does the same to the others still pinned, so
+    // they stay in step. An unpinned clip keeps its link (so it can be pinned again) but acts alone. Saved only
+    // when set.
+    std::string link;
+    bool unpinned = false;
+    [[nodiscard]] bool pinned() const { return !link.empty() && !unpinned; }
     [[nodiscard]] Micros end() const { return start + duration; }
     // How much media `timeline` microseconds of this clip show.
     [[nodiscard]] Micros sourceSpan(Micros timeline) const

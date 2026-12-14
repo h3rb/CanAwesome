@@ -69,6 +69,7 @@ public:
         openCodec();
         openResampler();
         stream_ = muxer_->addStream(codec_, options.title);
+        if (system) markSpeakersStream(stream_);
         fifo_ = av_audio_fifo_alloc(codec_->sample_fmt, codec_->ch_layout.nb_channels, frameSize_ * 4);
         worker_ = std::thread([this] { loop(); });
     }

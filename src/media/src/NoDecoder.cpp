@@ -18,7 +18,7 @@ std::unique_ptr<VideoDecoder> VideoDecoder::open(const std::string& path, const 
 
 namespace canawesome::media {
 
-std::unique_ptr<AudioReader> AudioReader::open(const std::string& path, int, int)
+std::unique_ptr<AudioReader> AudioReader::open(const std::string& path, int, int, bool)
 {
     throw std::runtime_error("cannot open " + path + ": this build has no FFmpeg (CANAWESOME_WITH_FFMPEG=OFF)");
 }
