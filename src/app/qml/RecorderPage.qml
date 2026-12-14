@@ -19,7 +19,7 @@ Pane {
     // Only the Record strip shows, and the window shrinks to it (the toggle at the strip's top right).
     property bool collapsed: false
 
-    padding: 16
+    padding: collapsed ? 0 : 16
     background: Rectangle { color: "#18181b" }
 
     RecorderController {
@@ -462,45 +462,42 @@ Pane {
 
     // The window is no taller than the Record tab needs, so there is no empty space between the settings
     // and the Record strip. Done when the tab is shown, and never while maximized or full screen.
-    // The other tabs get the window's height back.
-    property int heightBeforeFit: 0
+    // Each tab keeps a size of its own (Main.qml).
+    // False once the window has a Record size of its own (Main.qml): then it only grows, for what would not fit.
+    property bool autoFit: true
+    // The window's size folded down to the strip: its buttons on one line, nothing around it.
+    // (Named one by one: a loop over the Flow's children compiles to C++ that GCC's -Wconversion refuses.)
+    readonly property real foldedWidth: stripControls.implicitWidth + stripFlow.spacing + stripSourcesColumn.implicitWidth
+                                        + (openInPreviewButton.visible ? stripFlow.spacing + openInPreviewButton.implicitWidth : 0) + 12 + 44
+    readonly property real foldedHeight: strip.implicitHeight
     function fitWindow() {
         const w = page.Window.window
-        if (!w || !page.visible || w.visibility !== Window.Windowed) return
+        if (!w || !page.visible || page.collapsed || w.visibility !== Window.Windowed) return
         const need = page.topPadding + page.bottomPadding + pageColumn.implicitHeight
         const spare = page.height - need
-        if (spare > 1) {
-            if (page.heightBeforeFit === 0) page.heightBeforeFit = w.height
+        if (spare > 1 && page.autoFit) {
             w.height = Math.round(w.height - spare)
-        } else if (spare < -1 && page.heightBeforeFit > 0) {
-            // Grown since (the live track list while recording): taller again, up to the height it had.
-            w.height = Math.round(Math.min(page.heightBeforeFit, w.height - spare))
+        } else if (spare < -1) {
+            // Grown since (the live track list while recording): taller, as far as the screen allows.
+            const room = w.screen ? w.screen.desktopAvailableHeight - 40 : w.height - spare
+            w.height = Math.round(Math.min(room, w.height - spare))
         }
     }
-    function unfitWindow() {
-        const w = page.Window.window
-        if (w && page.heightBeforeFit > 0 && w.visibility === Window.Windowed) w.height = page.heightBeforeFit
-        page.heightBeforeFit = 0
-    }
-    onVisibleChanged: if (visible) Qt.callLater(page.fitWindow); else page.unfitWindow()
-    Component.onCompleted: {
-        fitTimer.start()
-        page.loadPrompter()
-    }
+    Component.onCompleted: fitTimer.start()
     // Once the device lists have filled in.
     Timer { id: fitTimer; interval: 400; onTriggered: page.fitWindow() }
 
     ColumnLayout {
         id: pageColumn
         anchors.fill: parent
-        onImplicitHeightChanged: if (page.heightBeforeFit > 0) Qt.callLater(page.fitWindow)
+        onImplicitHeightChanged: if (page.visible) Qt.callLater(page.fitWindow)
         spacing: 12
         enabled: true
 
         // Recordings a crash or power cut left without their ending.
         Frame {
             Layout.fillWidth: true
-            visible: rec.unfinished.length > 0 && !rec.recording
+            visible: rec.unfinished.length > 0 && !rec.recording && !page.collapsed
             background: Rectangle { color: "#3a2e12"; radius: 6 }
             RowLayout {
                 anchors.fill: parent
@@ -1047,7 +1044,7 @@ Pane {
 
         // Live tracks: frames written, frames dropped, and how loud each audio track has been.
         Repeater {
-            model: rec.tracks
+            model: page.collapsed ? [] : rec.tracks
             RowLayout {
                 required property var modelData
                 Layout.fillWidth: true
@@ -1073,7 +1070,7 @@ Pane {
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            visible: text !== ""
+            visible: text !== "" && !page.collapsed
             text: rec.message
             color: "#c8c8cc"
         }
@@ -1085,12 +1082,20 @@ Pane {
             objectName: "recordStrip"
             Layout.fillWidth: true
             implicitHeight: stripFlow.implicitHeight + 24
-            radius: 10
+            radius: page.collapsed ? 0 : 10
             color: "#1c1c20"
             border.width: 1
             border.color: rec.paused ? "#f5b942" : rec.recording ? "#7a2a2a" : "#3f3f46"
 
-            // Folds the rest of the window away, or opens it out again.
+            // Folded, the strip is the whole window: dragging its background moves the window.
+            MouseArea {
+                anchors.fill: parent
+                enabled: page.collapsed
+                cursorShape: page.collapsed ? Qt.SizeAllCursor : Qt.ArrowCursor
+                onPressed: page.Window.window.startSystemMove()
+            }
+
+            // Folds the window down to this strip, or opens it out again.
             ToolButton {
                 objectName: "collapseButton"
                 anchors.top: parent.top
@@ -1101,7 +1106,7 @@ Pane {
                 display: AbstractButton.IconOnly
                 Accessible.name: ToolTip.text
                 ToolTip.visible: hovered
-                ToolTip.text: page.collapsed ? qsTr("Show the rest of the window") : qsTr("Hide the rest of the window, leaving only this strip")
+                ToolTip.text: page.collapsed ? qsTr("Open the window out again, at the size it had") : qsTr("Fold the window down to this strip; drag its background to move it")
                 onClicked: page.collapsed = !page.collapsed
             }
 
@@ -1116,6 +1121,7 @@ Pane {
 
                 // The hotkey, then Record (or Stop, Pause, Marker, Save replay) and the clock, in line with the buttons beside them.
                 ColumnLayout {
+                    id: stripControls
                     spacing: 6
                     Label {
                         text: rec.recording && !rec.replay ? (markerHotkey.registered ? qsTr("Ctrl+Shift+F8 from any app marks this moment")
@@ -1206,6 +1212,7 @@ Pane {
                 // One button for each source: before recording it says whether that source starts on or off;
                 // while recording it switches the source off and on, as on the control deck.
                 ColumnLayout {
+                    id: stripSourcesColumn
                     objectName: "stripSources"
                     spacing: 6
                     Label {
@@ -1254,6 +1261,7 @@ Pane {
                     display: AbstractButton.TextBesideIcon
                     ToolTip.visible: hovered
                     ToolTip.text: qsTr("Open the last recording on the Preview tab to edit it")
+                    id: openInPreviewButton
                     text: qsTr("Open in preview")
                     visible: !rec.recording && rec.lastFile !== ""
                     onClicked: page.openInPreview(rec.lastFile)

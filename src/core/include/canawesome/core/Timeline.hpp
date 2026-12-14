@@ -137,6 +137,9 @@ struct Project {
     std::vector<Track> tracks;
     int nextId = 1; // ids are "m1", "t2", "c3": unique in the project, never reused
     Json look = Json::object(); // padding, radius, shadow, background (core/Look.hpp); empty: full frame
+    // The window's size on the Preview tab for this project ({width, height}), as the app keeps it. Not an edit:
+    // no undo step. Empty: the app's own choice.
+    Json editorWindow = Json::object();
     std::vector<Marker> markers; // in time order
     Canvas canvas;
     // The teleprompter's window and script for this project (where it sits, its display, script, speed, size,

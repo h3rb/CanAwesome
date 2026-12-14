@@ -1172,6 +1172,17 @@ void ProjectController::setTeleprompter(const QVariantMap& settings)
     }
 }
 
+QVariantMap ProjectController::editorWindow() const
+{
+    return QJsonDocument::fromJson(QByteArray::fromStdString(project_.editorWindow.dump())).object().toVariantMap();
+}
+
+void ProjectController::setEditorWindow(int width, int height)
+{
+    if (width < 200 || height < 150) return;
+    project_.editorWindow = core::Json{{"width", width}, {"height", height}};
+}
+
 QVariantMap ProjectController::canvas() const
 {
     const core::Canvas& c = project_.canvas;

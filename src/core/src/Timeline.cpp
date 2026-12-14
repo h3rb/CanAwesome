@@ -445,9 +445,11 @@ CommandResult changing(Project& p, F change)
     // The history log is not part of what a step changes: undoing keeps it (and adds to it).
     // Nor are the teleprompter's settings (where its window sits): undo leaves them as they are now.
     r.undo = [&p, before = std::move(before)] {
+        Json editorWindow = std::move(p.editorWindow); // the window's size is not an edit either
         Json history = std::move(p.history);
         Json teleprompter = std::move(p.teleprompter);
         p = before;
+        p.editorWindow = std::move(editorWindow);
         p.history = std::move(history);
         p.teleprompter = std::move(teleprompter);
     };
@@ -534,6 +536,7 @@ Json Project::toJson() const
         j["tracks"].push_back(std::move(tj));
     }
     if (!look.empty()) j["look"] = look;
+    if (editorWindow.is_object() && !editorWindow.empty()) j["editorWindow"] = editorWindow;
     if (teleprompter.is_object() && !teleprompter.empty()) j["teleprompter"] = teleprompter;
     if (!canvas.isDefault()) {
         j["canvas"] = {{"width", canvas.width}, {"height", canvas.height}, {"focusX", canvas.focusX}, {"focusY", canvas.focusY}};
@@ -554,6 +557,7 @@ Project Project::fromJson(const Json& j)
         Project p;
         p.nextId = j.at("nextId").get<int>();
         if (j.contains("look") && j["look"].is_object()) p.look = j["look"];
+        if (j.contains("editorWindow") && j["editorWindow"].is_object()) p.editorWindow = j["editorWindow"];
         if (j.contains("teleprompter") && j["teleprompter"].is_object()) p.teleprompter = j["teleprompter"];
         if (j.contains("history") && j["history"].is_array()) {
             for (const Json& e : j["history"])
