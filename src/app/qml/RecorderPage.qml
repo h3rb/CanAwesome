@@ -1308,6 +1308,7 @@ Pane {
                                            : plan ? plan.name : ""
                                 on: live ? live.on !== false : plan ? page.startOff[plan.key] !== true : true
                                 levelDb: live && live.levelDb !== undefined ? live.levelDb : -120
+                                dropped: live && live.dropped !== undefined ? live.dropped : 0
                                 volume: live && live.volume !== undefined ? live.volume : 1
                                 adjustable: live !== null
                                 onVolumeMoved: v => rec.setTrackVolume(index, v)
@@ -1420,6 +1421,8 @@ Pane {
         property real levelDb: -120       // live meter, dBFS
         property real volume: 1           // 0 silent, 1 as captured, 2 twice as loud
         property bool adjustable: false   // the slider works while recording
+        property int dropped: 0           // the screen and webcams: frames dropped so far, shown once there are any
+        readonly property bool showsDropped: !audio && dropped > 0
         signal volumeMoved(real value)
         readonly property real meterRoom: audio ? 26 : 0
         implicitWidth: Math.min(160 + meterRoom, Math.max(72, chipLabel.implicitWidth + 16) + meterRoom)
@@ -1529,6 +1532,18 @@ Pane {
                     display: AbstractButton.IconOnly
                 }
                 Rectangle { visible: !chip.on; anchors.centerIn: parent; width: 28; height: 2; radius: 1; rotation: -40; color: "#ef4444" }
+            }
+            // Frames the screen or a webcam dropped, between its icon and its name; nothing until one is dropped.
+            Label {
+                objectName: "chipDropped"
+                Layout.alignment: Qt.AlignHCenter
+                visible: chip.showsDropped
+                text: qsTr("%n dropped", "", chip.dropped)
+                font.pixelSize: 10
+                font.bold: true
+                color: "#ef4444"
+                topPadding: -2
+                bottomPadding: -2
             }
             Label {
                 id: chipLabel

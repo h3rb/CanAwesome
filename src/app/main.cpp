@@ -43,6 +43,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QQuickItem>
 #include <QQuickWindow>
 #include <QRectF>
 #include <QString>
@@ -787,7 +788,19 @@ int main(int argc, char* argv[])
             {2500, [rec, say] { return say("the clapperboard saves", rec->saveReplay(QStringLiteral("button"))); }},
             {1200, [page, grabMain, say] {
                  QObject* wait = page->findChild<QObject*>(QStringLiteral("replayWait"));
-                 return say("the seconds left show over it", wait != nullptr && wait->property("visible").toBool()) && grabMain("strip-replay-wait.png");
+                 // A screen that dropped frames says how many, inside its button (set here: this one keeps up).
+                 // Repeater delegates are found through the item tree, not QObject children.
+                 std::function<QQuickItem*(QQuickItem*)> find = [&find](QQuickItem* item) -> QQuickItem* {
+                     if (item->objectName() == QStringLiteral("stripSource_0")) return item;
+                     for (QQuickItem* c : item->childItems())
+                         if (QQuickItem* f = find(c)) return f;
+                     return nullptr;
+                 };
+                 QQuickItem* screen = qobject_cast<QQuickItem*>(page) ? find(qobject_cast<QQuickItem*>(page)) : nullptr;
+                 if (screen != nullptr) screen->setProperty("dropped", 12);
+                 return say("the seconds left show over it", wait != nullptr && wait->property("visible").toBool())
+                        && say("dropped frames show in the screen's button", screen != nullptr && screen->property("showsDropped").toBool())
+                        && grabMain("strip-replay-wait.png");
              }},
             {100, [rec, say] { rec->stop(); return say("stopped", true); }},
             {3000, [stopped, rec, page, say] {
