@@ -1155,6 +1155,22 @@ QVariantMap ProjectController::look() const
     return QJsonDocument::fromJson(QByteArray::fromStdString(project_.look.dump())).object().toVariantMap();
 }
 
+QVariantMap ProjectController::teleprompter() const
+{
+    return QJsonDocument::fromJson(QByteArray::fromStdString(project_.teleprompter.dump())).object().toVariantMap();
+}
+
+void ProjectController::setTeleprompter(const QVariantMap& settings)
+{
+    const core::Json next = core::Json::parse(QJsonDocument(QJsonObject::fromVariantMap(settings)).toJson(QJsonDocument::Compact).toStdString());
+    if (next == project_.teleprompter) return;
+    project_.teleprompter = next;
+    if (!modified_) {
+        modified_ = true;
+        emit changed();
+    }
+}
+
 QVariantMap ProjectController::canvas() const
 {
     const core::Canvas& c = project_.canvas;

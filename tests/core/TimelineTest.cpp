@@ -1481,3 +1481,18 @@ TEST_CASE("faces found in a clip are kept, and blended between samples", "[core]
     bus.undo();
     CHECK_FALSE(p.tracks[0].clips[0].params.contains("faces"));
 }
+
+TEST_CASE("the teleprompter's settings are saved with the project and undo leaves them", "[core][timeline][teleprompter]")
+{
+    Project p;
+    CommandBus bus;
+    addTimelineCommands(bus, p);
+    CHECK(p.toJson().contains("teleprompter") == false);
+    bus.execute("track.add", {{"name", "Screen"}});
+    p.teleprompter = {{"x", 120}, {"y", 40}, {"mirror", true}, {"script", "Hello"}};
+    bus.undo();
+    CHECK(p.tracks.empty());
+    CHECK(p.teleprompter["x"] == 120); // where the window was moved stays
+    const Project back = Project::fromJson(p.toJson());
+    CHECK(back.teleprompter == p.teleprompter);
+}
