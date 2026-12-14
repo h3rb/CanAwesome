@@ -1081,38 +1081,6 @@ Pane {
         }
         }
 
-        // Live tracks: frames written, frames dropped, and how loud each audio track has been.
-        Repeater {
-            model: page.collapsed ? [] : rec.tracks
-            RowLayout {
-                required property var modelData
-                Layout.fillWidth: true
-                spacing: 12
-                Label { text: modelData.kind; color: "#8a8a90"; Layout.preferredWidth: 60 }
-                Label { text: modelData.title; Layout.preferredWidth: 320; elide: Text.ElideRight }
-                Label {
-                    visible: modelData.kind === "screen" || modelData.kind === "webcam"
-                    text: modelData.problem ? qsTr("%1 frames, then stopped: %2").arg(modelData.frames).arg(modelData.problem)
-                                            : qsTr("%1 frames, %2 dropped").arg(modelData.frames).arg(modelData.dropped)
-                    color: modelData.problem || modelData.dropped > 0 ? "#ffb35c" : "#c8c8cc"
-                }
-                ProgressBar {
-                    visible: modelData.kind === "mic" || modelData.kind === "system"
-                    from: -60; to: 0
-                    value: Math.max(-60, modelData.peakDb)
-                    Layout.preferredWidth: 200
-                    Accessible.name: qsTr("Loudest so far")
-                }
-            }
-        }
-
-        Label {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            visible: text !== "" && !page.collapsed
-            text: rec.message
-            color: "#c8c8cc"
-        }
         // The Record strip: like the control deck, it shows what will be recorded and lets each source start on
         // or off, with the choices for pressing Record beside it. While recording it is the deck: each source
         // switches off and on with a click.
@@ -1120,7 +1088,7 @@ Pane {
             id: strip
             objectName: "recordStrip"
             Layout.fillWidth: true
-            implicitHeight: stripFlow.implicitHeight + 24
+            implicitHeight: stripFlow.implicitHeight + 24 + (stripMessage.visible ? stripMessage.implicitHeight + 8 : 0)
             radius: page.collapsed ? 0 : 10
             color: "#1c1c20"
             border.width: 1
@@ -1149,6 +1117,27 @@ Pane {
                 onClicked: page.collapsed = !page.collapsed
             }
 
+            // What the recorder last said (saved, saving, a source left out...), under the buttons: one line, cut in
+            // the middle so the start and the file name both show; the whole of it on hover.
+            Label {
+                id: stripMessage
+                objectName: "stripMessage"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                anchors.bottomMargin: 10
+                visible: text !== ""
+                text: rec.message
+                elide: Text.ElideMiddle
+                maximumLineCount: 1
+                font.pixelSize: 12
+                color: "#a1a1aa"
+                HoverHandler { id: messageHover }
+                ToolTip.visible: messageHover.hovered && truncated
+                ToolTip.text: text
+            }
             Flow {
                 id: stripFlow
                 anchors.left: parent.left
@@ -1307,6 +1296,11 @@ Pane {
                                               : live.kind === "system" ? qsTr("Computer audio") : live.title)
                                            : plan ? plan.name : ""
                                 on: live ? live.on !== false : plan ? page.startOff[plan.key] !== true : true
+                                levelDb: live && live.levelDb !== undefined ? live.levelDb : -120
+                                dropped: live && live.dropped !== undefined ? live.dropped : 0
+                                volume: live && live.volume !== undefined ? live.volume : 1
+                                adjustable: live !== null
+                                onVolumeMoved: v => rec.setTrackVolume(index, v)
                                 enabled: !rec.saving
                                 tip: rec.recording
                                      ? (on ? qsTr("%1 is recording. Click to switch it off") : qsTr("%1 is off. Click to switch it on again")).arg(name)
@@ -1411,8 +1405,18 @@ Pane {
         property string name
         property bool on: true
         property string tip
-        implicitWidth: Math.min(160, Math.max(72, chipLabel.implicitWidth + 16))
+        // Microphones and computer audio: a level meter and a volume slider inside the button, at its right.
+        readonly property bool audio: kind === "mic" || kind === "system"
+        property real levelDb: -120       // live meter, dBFS
+        property real volume: 1           // 0 silent, 1 as captured, 2 twice as loud
+        property bool adjustable: false   // the slider works while recording
+        property int dropped: 0           // the screen and webcams: frames dropped so far, shown once there are any
+        readonly property bool showsDropped: !audio && dropped > 0
+        signal volumeMoved(real value)
+        readonly property real meterRoom: audio ? 26 : 0
+        implicitWidth: Math.min(160 + meterRoom, Math.max(72, chipLabel.implicitWidth + 16) + meterRoom)
         implicitHeight: 52
+        rightPadding: meterRoom
         hoverEnabled: true
         ToolTip.visible: hovered
         ToolTip.delay: 400
@@ -1430,11 +1434,77 @@ Pane {
                 anchors.top: parent.top
                 anchors.right: parent.right
                 anchors.margins: 4
+                anchors.rightMargin: 4 + chip.meterRoom
                 icon.source: Ui.icon("camera")
                 icon.color: chip.on ? "#86efac" : "#71717a"
                 icon.width: 12
                 icon.height: 12
                 display: AbstractButton.IconOnly
+            }
+        }
+        // The meter, -60 to 0 dB: green, amber from -12 dB, red from -3 dB.
+        Rectangle {
+            visible: chip.audio
+            objectName: "chipMeter"
+            x: chip.width - chip.meterRoom + 2
+            y: 6
+            width: 5
+            height: chip.height - 12
+            radius: 2
+            color: "#27272a"
+            readonly property real fraction: Math.max(0, Math.min(1, (chip.levelDb + 60) / 60))
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: parent.height * parent.fraction
+                radius: 2
+                color: !chip.on ? "#52525b" : chip.levelDb > -3 ? "#ef4444" : chip.levelDb > -12 ? "#f5b942" : "#4ade80"
+            }
+        }
+        // The volume, from silent (bottom) to twice as loud (top); the mark is as captured.
+        Slider {
+            id: chipVolume
+            objectName: "chipVolume"
+            visible: chip.audio
+            orientation: Qt.Vertical
+            x: chip.width - chip.meterRoom + 9
+            y: 3
+            width: 14
+            height: chip.height - 6
+            padding: 3
+            from: 0
+            to: 2
+            stepSize: 0.05
+            value: chip.volume
+            enabled: chip.adjustable && chip.on && chip.enabled
+            onMoved: chip.volumeMoved(value)
+            background: Rectangle {
+                x: chipVolume.leftPadding + chipVolume.availableWidth / 2 - width / 2
+                y: chipVolume.topPadding
+                width: 3
+                height: chipVolume.availableHeight
+                radius: 1
+                color: "#3f3f46"
+                Rectangle { // as captured
+                    x: -2; y: parent.height / 2 - 1; width: 7; height: 2; color: "#71717a"
+                }
+            }
+            handle: Rectangle {
+                x: chipVolume.leftPadding + chipVolume.availableWidth / 2 - width / 2
+                y: chipVolume.topPadding + chipVolume.visualPosition * (chipVolume.availableHeight - height)
+                width: 10
+                height: 10
+                radius: 5
+                color: !chipVolume.enabled ? "#52525b" : chipVolume.value > 1.001 ? "#f5b942" : chipVolume.pressed ? "#ffffff" : "#e4e4e7"
+            }
+            hoverEnabled: true
+            ToolTip.visible: hovered || pressed
+            ToolTip.delay: 300
+            ToolTip.text: chip.adjustable ? qsTr("%1 volume: %2 %. Double-click to set it back to 100 %").arg(chip.name).arg(Math.round(value * 100))
+                                          : qsTr("%1 volume, once recording starts").arg(chip.name)
+            Accessible.name: qsTr("%1 volume").arg(chip.name)
+            TapHandler {
+                onDoubleTapped: if (chipVolume.enabled) { chipVolume.value = 1; chip.volumeMoved(1) }
             }
         }
         contentItem: ColumnLayout {
@@ -1451,6 +1521,18 @@ Pane {
                     display: AbstractButton.IconOnly
                 }
                 Rectangle { visible: !chip.on; anchors.centerIn: parent; width: 28; height: 2; radius: 1; rotation: -40; color: "#ef4444" }
+            }
+            // Frames the screen or a webcam dropped, between its icon and its name; nothing until one is dropped.
+            Label {
+                objectName: "chipDropped"
+                Layout.alignment: Qt.AlignHCenter
+                visible: chip.showsDropped
+                text: qsTr("%n dropped", "", chip.dropped)
+                font.pixelSize: 10
+                font.bold: true
+                color: "#ef4444"
+                topPadding: -2
+                bottomPadding: -2
             }
             Label {
                 id: chipLabel

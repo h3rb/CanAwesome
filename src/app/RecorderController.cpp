@@ -31,7 +31,7 @@ RecorderController::RecorderController(QObject* parent) : QObject(parent)
     QSettings settings;
     const QString videos = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     outputFolder_ = settings.value(QStringLiteral("recorder/folder"), QDir(videos).filePath(QStringLiteral("CanAwesome"))).toString();
-    timer_.setInterval(250);
+    timer_.setInterval(100); // the source buttons' level meters move with it
     connect(&timer_, &QTimer::timeout, this, &RecorderController::poll);
     refresh();
 }
@@ -526,7 +526,8 @@ void RecorderController::poll()
                                    {QStringLiteral("peakDb"), t.peakDb},
                                    {QStringLiteral("problem"), QString::fromStdString(t.problem)},
                                    {QStringLiteral("on"), t.on},
-                                   {QStringLiteral("volume"), t.volume}});
+                                   {QStringLiteral("volume"), t.volume},
+                                   {QStringLiteral("levelDb"), t.levelDb}});
     }
     // A webcam that stopped mid-recording (unplugged, taken by another app): the rest records on.
     bool more = false;
