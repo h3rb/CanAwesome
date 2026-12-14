@@ -26,7 +26,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 # Moving the app's data folder and unpacking plugins: app code that needs only Qt Core (found with the app).
 if(TARGET Qt6::Core)
-    target_sources(canawesome_tests PRIVATE app/FolderMergeTest.cpp app/PluginPackageTest.cpp ${PROJECT_SOURCE_DIR}/src/app/PluginPackage.cpp)
+    target_sources(canawesome_tests PRIVATE app/FolderMergeTest.cpp app/PluginPackageTest.cpp app/TeleprompterTextTest.cpp ${PROJECT_SOURCE_DIR}/src/app/PluginPackage.cpp ${PROJECT_SOURCE_DIR}/src/app/TeleprompterText.cpp)
     target_include_directories(canawesome_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
     target_link_libraries(canawesome_tests PRIVATE Qt6::Core Qt6::CorePrivate)
 endif()

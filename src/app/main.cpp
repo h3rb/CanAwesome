@@ -11,6 +11,7 @@
 #include "PreviewItem.hpp"
 #include "RecordTray.hpp"
 #include "RecorderController.hpp"
+#include "Teleprompter.hpp"
 #include "MarksTest.hpp"
 #include "NativeSplash.hpp"
 #include "SidebarTest.hpp"
@@ -138,6 +139,11 @@ int main(int argc, char* argv[])
                                                            "audio with the control deck showing; switch sources off, pause, then run an "
                                                            "instant replay and save one, saving the deck to <folder> at each step, and exit."),
                                             QStringLiteral("folder"));
+    const QCommandLineOption prompterTestOption(QStringLiteral("prompter-test"),
+                                                QStringLiteral("Smoke test: load a script into the teleprompter, run a rehearsal, move the "
+                                                               "window, check the project keeps its place, save pictures to <folder> and exit."),
+                                                QStringLiteral("folder"));
+    parser.addOption(prompterTestOption);
     parser.addOptions({hwOption, benchOption, reportOption, sizeOption, calloutsOption, grabOption, atOption, recordOption,
                        regionTestOption, hotkeyTestOption, countdownTestOption, editTestOption, deckTestOption});
     const QCommandLineOption agentOption(QStringLiteral("agent"),
@@ -758,6 +764,57 @@ int main(int argc, char* argv[])
             });
         };
         (*next)(0);
+    } else if (parser.isSet(prompterTestOption) && !engine.rootObjects().isEmpty()) {
+        QObject* root = engine.rootObjects().constFirst();
+        auto* project = root->findChild<canawesome::app::ProjectController*>(QStringLiteral("project"));
+        auto* page = root->findChild<QObject*>(QStringLiteral("recorderPage"));
+        auto* prompter = root->findChild<QQuickWindow*>(QStringLiteral("teleprompterWindow"));
+        auto* main = qobject_cast<QQuickWindow*>(root);
+        if (project == nullptr || page == nullptr || prompter == nullptr || main == nullptr) {
+            std::printf("teleprompter not found\n");
+            return 1;
+        }
+        const QDir folder(parser.value(prompterTestOption));
+        QDir().mkpath(folder.absolutePath());
+        auto say = [](const char* what, bool ok) {
+            std::printf("%s: %s\n", what, ok ? "ok" : "FAILED");
+            std::fflush(stdout);
+            return ok;
+        };
+        const QString scriptFile = folder.filePath(QStringLiteral("script.md"));
+        {
+            QFile f(scriptFile);
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return 1;
+            QByteArray text = "# Welcome\n\nHello, and **welcome** to this demo of CanAwesome.\n\n";
+            for (int i = 1; i <= 40; ++i) text += "Line " + QByteArray::number(i) + " of the script, read at an easy pace.\n";
+            f.write(text);
+        }
+        QTimer::singleShot(1500, root, [=] {
+            bool ok = true;
+            canawesome::app::Teleprompter helper;
+            const QString text = helper.readScript(QUrl::fromLocalFile(scriptFile));
+            ok &= say("read the Markdown script", text.startsWith(QStringLiteral("Welcome\n\nHello, and welcome")));
+            const QVariantMap changes{{QStringLiteral("script"), text}, {QStringLiteral("scriptName"), QStringLiteral("script.md")}};
+            QMetaObject::invokeMethod(page, "setPrompter", Q_ARG(QVariant, QVariant(changes)));
+            ok &= say("the script is in the project", project->teleprompter().value(QStringLiteral("script")).toString() == text);
+            QMetaObject::invokeMethod(prompter, "rehearse", Q_ARG(QVariant, 0));
+            ok &= say("the rehearsal shows the window", prompter->isVisible());
+            if (!ok) QCoreApplication::exit(1);
+        });
+        QTimer::singleShot(4500, root, [=] {
+            bool ok = say("it scrolls and times the read", prompter->property("playing").toBool() && prompter->property("elapsed").toDouble() > 2.0);
+            std::printf("kept out of recordings: %s\n", prompter->property("excluded").toBool() ? "yes" : "no");
+            ok &= say("prompter picture", prompter->grabWindow().save(folder.filePath(QStringLiteral("prompter.png"))));
+            QMetaObject::invokeMethod(prompter, "stopRehearsal");
+            prompter->setX(prompter->x() + 40);
+            if (!ok) QCoreApplication::exit(1);
+        });
+        QTimer::singleShot(5500, root, [=] {
+            const QVariantMap kept = project->teleprompter();
+            bool ok = say("the project keeps where it moved", kept.value(QStringLiteral("x")).toInt() == prompter->x());
+            ok &= say("record tab picture", main->grabWindow().save(folder.filePath(QStringLiteral("record-tab.png"))));
+            QCoreApplication::exit(ok ? 0 : 1);
+        });
     } else if (parser.isSet(grabOption) && preview != nullptr) {
         const QString file = parser.value(grabOption);
         const double at = parser.value(atOption).toDouble();

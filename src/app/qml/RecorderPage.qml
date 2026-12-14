@@ -16,6 +16,8 @@ Pane {
     property ProjectController project: null
     // The playhead on the Preview tab, in seconds: where "Insert at the cursor frame" puts a recording.
     property real cursorSeconds: 0
+    // Only the Record strip shows, and the window shrinks to it (the toggle at the strip's top right).
+    property bool collapsed: false
 
     padding: 16
     background: Rectangle { color: "#18181b" }
@@ -111,6 +113,8 @@ Pane {
         id: saved
         category: "recorder"
         property alias countdown: countdownBox.checked
+        property alias countdownSeconds: countdownSeconds.value
+        property alias collapsed: page.collapsed
         property bool minimize: false        // before the control deck: minimize while recording (read once)
         property string whileRecording: "unset" // "open", "deck" or "minimize"
         property string startOff: "{}" // the sources to start switched off, as a JSON object of keys
@@ -302,7 +306,6 @@ Pane {
             format: formatBox.currentText,
             replay: replayBox.checked ? replayLength.currentValue : 0
         }
-        // Instant replay keeps only the last seconds, so there is nothing to count down to.
         if (!countdownBox.checked) {
             page.begin(config)
             return
@@ -310,8 +313,109 @@ Pane {
         page.pendingConfig = config
         countdown.targetScreen = target === "none" ? page.Window.window.screen
                                                    : page.screenFor(rec.displays[Math.max(0, displayBox.currentIndex)])
+        countdown.seconds = countdownSeconds.value
         countdown.start()
     }
+
+    // The teleprompter: its settings live in the project file (ProjectController.teleprompter); a project
+    // without them starts from the preferred ones (Save as Preferred), else from the defaults.
+    property var prompter: ({})
+    property var prompterDisplays: Teleprompter.displays()
+    Settings {
+        id: promptPrefs
+        category: "teleprompter"
+        property string preferred: ""
+    }
+    function prompterDefaults() {
+        const found = Teleprompter.prompterDisplay()
+        // A prompter's own screen: filled, mirrored for its glass. Else a window near the top of the main display.
+        return found >= 0 ? { display: found, fill: true, mirror: true, flip: false, speed: 4, fontSize: 56, follow: true }
+                          : { display: 0, fill: false, mirror: false, flip: false, speed: 4, fontSize: 56, follow: true }
+    }
+    // Where the window is and how it reads: what Save as Preferred keeps (not the script).
+    function prompterPlace() {
+        return { x: teleprompter.x, y: teleprompter.y, width: teleprompter.width, height: teleprompter.height,
+                 display: page.prompter.display || 0, fill: page.prompter.fill === true, mirror: page.prompter.mirror === true,
+                 flip: page.prompter.flip === true, speed: teleprompter.speed, fontSize: teleprompter.fontSize,
+                 follow: page.prompter.follow !== false }
+    }
+    function setPrompter(changes) {
+        const next = Object.assign({}, page.prompter, changes)
+        page.prompter = next
+        if (page.project !== null) page.project.setTeleprompter(next)
+    }
+    function loadPrompter() {
+        let p = page.project !== null ? page.project.teleprompter() : ({})
+        if (Object.keys(p).length === 0) {
+            p = page.prompterDefaults()
+            if (promptPrefs.preferred !== "") {
+                try { p = Object.assign(p, JSON.parse(promptPrefs.preferred)) } catch (e) {}
+            }
+        }
+        page.prompter = p
+        page.prompterDisplays = Teleprompter.displays()
+        teleprompter.speed = p.speed || 4
+        teleprompter.fontSize = p.fontSize || 56
+        if (p.width > 0 && p.height > 0) {
+            teleprompter.width = p.width
+            teleprompter.height = p.height
+        }
+        if (p.x !== undefined && p.y !== undefined) {
+            teleprompter.x = p.x
+            teleprompter.y = p.y
+        } else {
+            const s = Qt.application.screens[Math.min(p.display || 0, Qt.application.screens.length - 1)]
+            if (s) {
+                teleprompter.x = s.virtualX + (s.width - teleprompter.width) / 2
+                teleprompter.y = s.virtualY + 40
+            }
+        }
+    }
+    // A project opened, saved elsewhere or made new: its teleprompter.
+    property string prompterProject: page.project !== null ? page.project.filePath : ""
+    onPrompterProjectChanged: page.loadPrompter()
+    property string prompterError: ""
+
+    TeleprompterWindow {
+        id: teleprompter
+        script: page.prompter.script || ""
+        mirror: page.prompter.mirror === true
+        flip: page.prompter.flip === true
+        fill: page.prompter.fill === true
+        targetScreen: Qt.application.screens[Math.min(page.prompter.display || 0, Math.max(0, Qt.application.screens.length - 1))] || null
+        onPlaceChanged: if (visible) page.setPrompter({ x: x, y: y, width: width, height: height })
+        onSpeedChanged: if (page.prompter.speed !== speed) page.setPrompter({ speed: speed })
+        onFontSizeChanged: if (page.prompter.fontSize !== fontSize) page.setPrompter({ fontSize: fontSize })
+    }
+    // Scrolling with the recording: the count shows on the teleprompter too, scrolling starts with the
+    // recording, pauses with it and stops with it.
+    readonly property bool prompterFollows: teleprompter.visible && page.prompter.follow !== false
+    Connections {
+        target: countdown
+        enabled: page.prompterFollows
+        function onRemainingChanged() { teleprompter.showCount(countdown.running ? countdown.remaining : 0) }
+        function onFinished() { teleprompter.showCount(0) }
+    }
+    Connections {
+        target: rec
+        enabled: page.prompterFollows
+        function onRecordingChanged() {
+            teleprompter.showCount(0)
+            if (rec.recording && !rec.replay) teleprompter.play()
+            else teleprompter.pause()
+        }
+        function onStatusChanged() {
+            if (!rec.recording || rec.replay) return
+            if (rec.paused && teleprompter.playing) {
+                page.prompterPausedByRecording = true
+                teleprompter.pause()
+            } else if (!rec.paused && page.prompterPausedByRecording) {
+                page.prompterPausedByRecording = false
+                teleprompter.play()
+            }
+        }
+    }
+    property bool prompterPausedByRecording: false
 
     Countdown {
         id: countdown
@@ -374,7 +478,10 @@ Pane {
         page.heightBeforeFit = 0
     }
     onVisibleChanged: if (visible) Qt.callLater(page.fitWindow); else page.unfitWindow()
-    Component.onCompleted: fitTimer.start()
+    Component.onCompleted: {
+        fitTimer.start()
+        page.loadPrompter()
+    }
     // Once the device lists have filled in.
     Timer { id: fitTimer; interval: 400; onTriggered: page.fitWindow() }
 
@@ -410,22 +517,69 @@ Pane {
         ScrollView {
             id: formScroll
             objectName: "recorderForm"
+            visible: !page.collapsed
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.preferredHeight: form.implicitHeight
             Layout.minimumHeight: Math.min(form.implicitHeight, 160)
             contentWidth: availableWidth
-            contentHeight: form.implicitHeight
+            contentHeight: form.height
             clip: true
         // What to record on the left (Screen Capture, then Recording), the peripherals on the right; one
         // above the other when the window is too narrow for both side by side.
         GridLayout {
             id: form
             width: formScroll.availableWidth
+            // At least the room above the strip, so the peripheral lists reach down to it.
+            height: Math.max(implicitHeight, formScroll.availableHeight)
             columns: page.wideForm ? 2 : 1
             columnSpacing: 40
             rowSpacing: 16
             enabled: !rec.recording
+
+            // Where recordings go, across the full width above both columns.
+            RowLayout {
+                objectName: "saveToRow"
+                Layout.columnSpan: page.wideForm ? 2 : 1
+                Layout.fillWidth: true
+                spacing: 16
+                Label { text: qsTr("Save to") }
+                TextField {
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Where recordings are saved")
+                    id: folderField
+                    Layout.fillWidth: true
+                    // Shown with the system's separators (C:\Users\...); either kind works when typed.
+                    text: Qt.platform.os === "windows" ? rec.outputFolder.replace(/\//g, "\\") : rec.outputFolder
+                    onEditingFinished: rec.outputFolder = text
+                }
+                Button {
+                    icon.source: Ui.icon("folder")
+                    icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                    display: AbstractButton.TextBesideIcon
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Pick the folder recordings are saved to")
+                    text: qsTr("Browse…")
+                    onClicked: folderDialog.open()
+                }
+                ComboBox {
+                    id: formatBox
+                    model: ["mkv", "mp4"]
+                    implicitWidth: 90
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("mkv keeps each microphone's name on its track; mp4 plays in more apps. Both survive a crash mid-recording.")
+                }
+                FolderDialog {
+                    id: folderDialog
+                    title: qsTr("Choose where recordings are saved")
+                    currentFolder: "file:///" + rec.outputFolder
+                    onAccepted: {
+                        // A file URL: file:///C:/... on Windows, file:///home/... elsewhere.
+                        const url = selectedFolder.toString()
+                        rec.outputFolder = decodeURIComponent(url.replace(/^file:\/\/\/(?=[A-Za-z]:)/, "").replace(/^file:\/\//, ""))
+                    }
+                }
+            }
 
             GridLayout {
                 id: settingsGrid
@@ -457,7 +611,7 @@ Pane {
                     // A region stays while it still touches the display chosen.
                     onActivated: if (!page.regionTouches(currentIndex)) page.region = []
                     Layout.fillWidth: true
-                    Layout.maximumWidth: 640
+                    Layout.maximumWidth: 360
                     model: rec.displays
                     textRole: "label"
                     Component.onCompleted: {
@@ -543,8 +697,30 @@ Pane {
                 Label { text: qsTr("Computer audio") }
                 CheckBox { id: systemAudio; text: qsTr("Record what the speakers play, on its own track"); ToolTip.visible: hovered; ToolTip.text: qsTr("Record what plays through the speakers, such as a game or a call, on a track of its own") }
 
-                Label { text: qsTr("When I press Record") }
-                CheckBox { id: countdownBox; objectName: "countdownBox"; text: qsTr("Count down 3, 2, 1"); checked: true; ToolTip.visible: hovered; ToolTip.text: qsTr("Count down 3, 2, 1 on screen before recording, or before instant replay starts keeping") }
+                Label { text: qsTr("Count down") }
+                RowLayout {
+                    CheckBox {
+                        id: countdownBox
+                        objectName: "countdownBox"
+                        text: qsTr("Count down Timer")
+                        checked: true
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Count down on screen before recording starts")
+                    }
+                    SpinBox {
+                        id: countdownSeconds
+                        objectName: "countdownSeconds"
+                        from: 1
+                        to: 10
+                        value: 3
+                        editable: true
+                        enabled: countdownBox.checked
+                        implicitWidth: 110
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("How many seconds to count down, 1 to 10")
+                    }
+                    Label { text: qsTr("seconds"); color: "#8b8b93"; enabled: countdownBox.checked }
+                }
 
                 Label { text: qsTr("Instant replay") }
                 RowLayout {
@@ -552,11 +728,12 @@ Pane {
                     CheckBox {
                         id: replayBox
                         objectName: "replayBox"
-                        text: qsTr("Keep only the last")
+                        text: qsTr("Instant Replay Mode")
                         ToolTip.visible: hovered
                         ToolTip.delay: 600
                         ToolTip.text: qsTr("Record all session long without filling the disk: only the last stretch is kept, in memory. When something worth keeping happens, press Save replay or Ctrl+Shift+F9 and that stretch becomes a file of its own.")
                     }
+                    Label { text: qsTr("keeps the last"); enabled: replayBox.checked }
                     ComboBox {
                         ToolTip.visible: hovered
                         ToolTip.text: qsTr("How much to keep: the last 15 seconds to 2 minutes, in memory")
@@ -569,13 +746,6 @@ Pane {
                                 { text: qsTr("1 minute"), value: 60 }, { text: qsTr("2 minutes"), value: 120 }]
                         currentIndex: 1
                         implicitWidth: 140
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        text: qsTr("and save it when something good happens")
-                        color: "#8b8b93"
-                        enabled: replayBox.checked
                     }
                 }
 
@@ -625,7 +795,7 @@ Pane {
                     }
                 }
 
-                Label { text: qsTr("When I stop") }
+                Label { text: replayBox.checked ? qsTr("Save Replay will") : qsTr("When I stop") }
                 ComboBox {
                     id: whenStoppedBox
                     objectName: "whenStoppedBox"
@@ -645,46 +815,154 @@ Pane {
                     ToolTip.text: qsTr("Where a finished recording goes. At the beginning or the cursor, what is already there moves later to make room; Collected Media keeps it off the timeline, ready to drag on")
                 }
 
-                Label { text: qsTr("Save to") }
+                SectionHeader { text: qsTr("Teleprompter") }
+
+                Label { text: qsTr("Script") }
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.maximumWidth: 640
-                    TextField {
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Where recordings are saved")
-                        id: folderField
+                    Label {
+                        objectName: "scriptName"
                         Layout.fillWidth: true
-                        // Shown with the system's separators (C:\Users\...); either kind works when typed.
-                        text: Qt.platform.os === "windows" ? rec.outputFolder.replace(/\//g, "\\") : rec.outputFolder
-                        onEditingFinished: rec.outputFolder = text
+                        Layout.maximumWidth: 300
+                        elide: Text.ElideMiddle
+                        readonly property string script: page.prompter.script || ""
+                        text: page.prompterError !== "" ? page.prompterError
+                              : (page.prompter.scriptName || "") !== "" ? page.prompter.scriptName
+                              : script !== "" ? qsTr("A script") : qsTr("None loaded")
+                        color: page.prompterError !== "" ? "#f87171" : script !== "" ? "#e4e4e7" : "#8b8b93"
+                        ToolTip.visible: scriptHover.hovered && script !== ""
+                        ToolTip.text: qsTr("%1 words, about %2 minutes read aloud").arg(script.split(/\s+/).filter(w => w !== "").length)
+                                      .arg(Math.max(1, Math.round(script.split(/\s+/).filter(w => w !== "").length / 150)))
+                        HoverHandler { id: scriptHover }
                     }
                     Button {
-                        icon.source: Ui.icon("folder")
+                        objectName: "loadScript"
+                        icon.source: Ui.icon("open")
                         icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
                         display: AbstractButton.TextBesideIcon
+                        text: qsTr("Load…")
+                        onClicked: scriptDialog.open()
                         ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Pick the folder recordings are saved to")
-                        text: qsTr("Browse…")
-                        onClicked: folderDialog.open()
+                        ToolTip.text: qsTr("Load a script to read from: plain text or Markdown")
                     }
-                    ComboBox {
-                        id: formatBox
-                        model: ["mkv", "mp4"]
-                        implicitWidth: 90
+                    Button {
+                        objectName: "rehearse"
+                        icon.source: Ui.icon("play")
+                        icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                        display: AbstractButton.TextBesideIcon
+                        text: qsTr("Rehearsal Run")
+                        enabled: (page.prompter.script || "") !== ""
+                        onClicked: teleprompter.rehearse(countdownBox.checked ? countdownSeconds.value : 0)
                         ToolTip.visible: hovered
-                        ToolTip.text: qsTr("mkv keeps each microphone's name on its track; mp4 plays in more apps. Both survive a crash mid-recording.")
+                        ToolTip.text: qsTr("Practise the read without recording: the teleprompter counts down, scrolls from the top and times you")
                     }
-                    FolderDialog {
-                        id: folderDialog
-                        title: qsTr("Choose where recordings are saved")
-                        currentFolder: "file:///" + rec.outputFolder
+                    FileDialog {
+                        id: scriptDialog
+                        title: qsTr("Load a script")
+                        nameFilters: [qsTr("Scripts (*.txt *.md *.markdown)"), qsTr("All files (*)")]
                         onAccepted: {
-                            // A file URL: file:///C:/... on Windows, file:///home/... elsewhere.
-                            const url = selectedFolder.toString()
-                            rec.outputFolder = decodeURIComponent(url.replace(/^file:\/\/\/(?=[A-Za-z]:)/, "").replace(/^file:\/\//, ""))
+                            const text = Teleprompter.readScript(selectedFile)
+                            page.prompterError = text === "" ? Teleprompter.lastError() : ""
+                            if (text === "") return
+                            const url = selectedFile.toString()
+                            page.setPrompter({ script: text, scriptPath: decodeURIComponent(url.replace(/^file:\/\/\/(?=[A-Za-z]:)/, "").replace(/^file:\/\//, "")),
+                                               scriptName: decodeURIComponent(url.substring(url.lastIndexOf("/") + 1)) })
+                            teleprompter.top()
                         }
                     }
                 }
+
+                Label { text: qsTr("Window") }
+                RowLayout {
+                    CheckBox {
+                        id: showPrompter
+                        objectName: "showTeleprompter"
+                        text: qsTr("Show the teleprompter")
+                        checked: teleprompter.visible
+                        onToggled: checked ? teleprompter.show() : teleprompter.hide()
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("A window of its own that stays on top and out of recordings. Space plays and pauses, Up and Down change the speed")
+                    }
+                    CheckBox {
+                        objectName: "prompterFollows"
+                        text: qsTr("Scroll while recording")
+                        checked: page.prompter.follow !== false
+                        onToggled: page.setPrompter({ follow: checked })
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Start scrolling when recording starts (after the count down), pause with it and stop when it stops")
+                    }
+                }
+
+                Label { text: qsTr("Display") }
+                RowLayout {
+                    ComboBox {
+                        id: prompterDisplayBox
+                        objectName: "prompterDisplay"
+                        implicitWidth: 230
+                        textRole: "text"
+                        model: page.prompterDisplays.map(d => ({ text: (d.prompter ? qsTr("Prompter: ") : "") + (d.model !== "" ? d.model : d.name)
+                                                                         + "  " + d.width + "×" + d.height }))
+                        currentIndex: Math.min(Math.max(0, page.prompter.display !== undefined ? page.prompter.display : 0), count - 1)
+                        onActivated: page.setPrompter({ display: currentIndex })
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("The display the teleprompter goes on. A prompter that is a screen of its own (such as the Elgato Prompter) is picked when found; a glass prompter over a monitor, tablet or phone is that display")
+                    }
+                    CheckBox {
+                        objectName: "prompterFill"
+                        text: qsTr("Fill it")
+                        checked: page.prompter.fill === true
+                        onToggled: page.setPrompter({ fill: checked })
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Cover that whole display, as a prompter's own screen wants")
+                    }
+                    CheckBox {
+                        objectName: "prompterMirror"
+                        text: qsTr("Mirror")
+                        checked: page.prompter.mirror === true
+                        onToggled: page.setPrompter({ mirror: checked })
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Left to right, so the words read the right way round in a prompter's glass")
+                    }
+                    CheckBox {
+                        objectName: "prompterFlip"
+                        text: qsTr("Flip")
+                        checked: page.prompter.flip === true
+                        onToggled: page.setPrompter({ flip: checked })
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Upside down, for a glass that reflects a screen lying below it")
+                    }
+                }
+
+                Label { text: qsTr("Position") }
+                RowLayout {
+                    Label {
+                        text: qsTr("Kept with this project")
+                        color: "#8b8b93"
+                        ToolTip.visible: keptHover.hovered
+                        ToolTip.text: qsTr("Where the teleprompter sits, its display, speed, text size and mirroring are saved in the project file. A new project starts from the preferred ones")
+                        HoverHandler { id: keptHover }
+                    }
+                    Button {
+                        objectName: "prompterSavePreferred"
+                        icon.source: Ui.icon("save")
+                        icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                        display: AbstractButton.TextBesideIcon
+                        text: qsTr("Save as Preferred")
+                        onClicked: preferredConfirm.open()
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Make this place and these settings the teleprompter's starting point for every project")
+                    }
+                    MessageDialog {
+                        id: preferredConfirm
+                        title: qsTr("Save as Preferred")
+                        text: qsTr("Are you sure?  This will overwrite the current global preferences for the Teleprompter.")
+                        buttons: MessageDialog.Yes | MessageDialog.No
+                        onButtonClicked: (button, role) => {
+                            if (button === MessageDialog.Yes) promptPrefs.preferred = JSON.stringify(page.prompterPlace())
+                        }
+                    }
+                }
+
             }
 
             ColumnLayout {
@@ -692,6 +970,7 @@ Pane {
                 objectName: "peripheralsColumn"
                 Layout.alignment: Qt.AlignTop
                 Layout.fillWidth: true
+                Layout.fillHeight: true
                 spacing: 8
 
                 SectionHeader {
@@ -715,19 +994,25 @@ Pane {
                 RowLayout {
                     Layout.columnSpan: 2
                     Layout.fillWidth: true
+                    Layout.fillHeight: true
                     spacing: 32
                     ColumnLayout {
                         objectName: "microphoneColumn"
                         Layout.alignment: Qt.AlignTop
+                        Layout.fillHeight: true
                         spacing: 0
                         Label { text: qsTr("Audio Sources"); color: "#a1a1aa"; Layout.bottomMargin: 4 }
-                        // Ten at most in view; more scroll, so a long list does not make the window tall.
+                        // The window is sized for ten at most; the list then fills down to the Record strip, and scrolls
+                        // when there are more than fit.
                         ScrollView {
                             id: micScroll
                             objectName: "microphoneList"
                             readonly property real rowHeight: micColumn.children.length > 1 ? micColumn.children[0].implicitHeight : 35
-                            Layout.preferredWidth: micColumn.implicitWidth + (micRepeater.count > 10 ? effectiveScrollBarWidth + 8 : 0)
+                            Layout.preferredWidth: micColumn.implicitWidth + (contentHeight > height + 1 ? effectiveScrollBarWidth + 8 : 0)
                             Layout.preferredHeight: Math.min(micRepeater.count, 10) * rowHeight
+                            Layout.minimumHeight: Math.min(micRepeater.count, 3) * rowHeight
+                            Layout.maximumHeight: micRepeater.count * rowHeight
+                            Layout.fillHeight: true
                             visible: micRepeater.count > 0
                             contentWidth: micColumn.implicitWidth
                             contentHeight: micColumn.implicitHeight
@@ -840,12 +1125,28 @@ Pane {
             border.width: 1
             border.color: rec.paused ? "#f5b942" : rec.recording ? "#7a2a2a" : "#3f3f46"
 
+            // Folds the rest of the window away, or opens it out again.
+            ToolButton {
+                objectName: "collapseButton"
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: 4
+                icon.source: Ui.icon(page.collapsed ? "unfold" : "fold")
+                icon.color: Ui.iconColor
+                display: AbstractButton.IconOnly
+                Accessible.name: ToolTip.text
+                ToolTip.visible: hovered
+                ToolTip.text: page.collapsed ? qsTr("Show the rest of the window") : qsTr("Hide the rest of the window, leaving only this strip")
+                onClicked: page.collapsed = !page.collapsed
+            }
+
             Flow {
                 id: stripFlow
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.margins: 12
+                anchors.rightMargin: 44
                 spacing: 16
 
                 // The hotkey, then Record (or Stop, Pause, Marker, Save replay) and the clock, in line with the buttons beside them.
@@ -870,8 +1171,7 @@ Pane {
                             icon.color: !enabled ? Ui.iconDisabledColor : rec.recording ? Ui.stopColor : "transparent"
                             display: AbstractButton.TextBesideIcon
                             id: recordButton
-                            text: rec.saving ? qsTr("Saving…") : rec.recording ? qsTr("Stop")
-                                  : replayBox.checked ? qsTr("Start Replay") : qsTr("Record")
+                            text: rec.saving ? qsTr("Saving…") : rec.recording ? qsTr("Stop") : qsTr("Record")
                             enabled: !rec.saving
                             highlighted: !rec.recording
                             font.pixelSize: 18
@@ -904,13 +1204,13 @@ Pane {
                         }
                         Button {
                             ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Save the last stretch as a recording and put it on the timeline (Ctrl+Shift+F9 from any app). Recording goes on")
-                            icon.source: Ui.icon("save-replay")
+                            ToolTip.text: qsTr("Save the last stretch as a recording, placed as Save Replay will says (Ctrl+Shift+F9 from any app). Recording goes on, and you stay on this tab")
+                            icon.source: Ui.icon("clapperboard")
                             icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
                             display: AbstractButton.TextBesideIcon
                             id: saveReplayButton
                             objectName: "saveReplayButton"
-                            text: rec.savingReplay ? qsTr("Saving replay…") : qsTr("Save replay")
+                            text: rec.savingReplay ? qsTr("Saving replay…") : qsTr("Save Replay")
                             visible: rec.replay
                             enabled: rec.replay && !rec.savingReplay && !rec.saving
                             font.pixelSize: 18
