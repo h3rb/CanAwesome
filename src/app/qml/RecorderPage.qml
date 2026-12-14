@@ -1206,13 +1206,19 @@ Pane {
                             ToolTip.text: !rec.recording ? qsTr("Start first: then this saves the last stretch to the timeline (Ctrl+Shift+F9 from any app)")
                                           : wait > 0 ? qsTr("The next replay can be saved in %1 s (Delay next)").arg(wait)
                                           : qsTr("Save the last stretch, placed as Save Replay will says (Ctrl+Shift+F9 from any app). Recording goes on, and you stay on this tab")
+                            // Drawn like the source buttons beside it: the icon over a small caption.
                             icon.source: Ui.icon("clapperboard")
                             icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
-                            display: AbstractButton.TextBesideIcon
+                            icon.width: 22
+                            icon.height: 22
+                            display: AbstractButton.TextUnderIcon
+                            spacing: 2
                             text: rec.savingReplay ? qsTr("Saving replay…") : qsTr("Save Replay to Timeline")
                             visible: replayBox.checked || rec.replay
                             enabled: rec.replay && !rec.savingReplay && !rec.saving && wait === 0
-                            font.pixelSize: 18
+                            font.pixelSize: 11
+                            leftPadding: 8
+                            rightPadding: 8
                             implicitHeight: 52
                             background: StripButtonBackground {}
                             onClicked: rec.saveReplay("button")
