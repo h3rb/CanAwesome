@@ -11,6 +11,8 @@ extern "C" {
 #include <libswresample/swresample.h>
 }
 
+#include "Muxer.hpp"
+
 #include <algorithm>
 #include <stdexcept>
 #include <string>
@@ -29,7 +31,7 @@ std::string errorText(int err)
 
 class FfmpegAudioReader final : public AudioReader {
 public:
-    FfmpegAudioReader(const std::string& path, int rate, int channels) : rate_(rate), channels_(channels)
+    FfmpegAudioReader(const std::string& path, int rate, int channels, bool skipSpeakers) : rate_(rate), channels_(channels)
     {
         if (int r = avformat_open_input(&format_, path.c_str(), nullptr, nullptr); r < 0) {
             throw std::runtime_error("cannot open " + path + ": " + errorText(r));
@@ -41,7 +43,7 @@ public:
         av_channel_layout_default(&outLayout, channels_);
         for (unsigned i = 0; i < format_->nb_streams; ++i) {
             AVStream* s = format_->streams[i];
-            if (s->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) {
+            if (s->codecpar->codec_type != AVMEDIA_TYPE_AUDIO || (skipSpeakers && isSpeakersStream(s))) {
                 s->discard = AVDISCARD_ALL;
                 continue;
             }
@@ -216,9 +218,9 @@ private:
 
 } // namespace
 
-std::unique_ptr<AudioReader> AudioReader::open(const std::string& path, int sampleRate, int channels)
+std::unique_ptr<AudioReader> AudioReader::open(const std::string& path, int sampleRate, int channels, bool skipSpeakers)
 {
-    return std::make_unique<FfmpegAudioReader>(path, sampleRate, channels);
+    return std::make_unique<FfmpegAudioReader>(path, sampleRate, channels, skipSpeakers);
 }
 
 } // namespace canawesome::media

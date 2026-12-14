@@ -11,12 +11,16 @@ namespace canawesome::media {
 // Reads a file's sound for export: every audio stream (a recording keeps each microphone and the system
 // audio on its own track) decoded, resampled to one rate and channel count, and summed into one stream of
 // interleaved float samples.
+//
+// A recording marks its speakers (system audio) stream (see isSpeakersStream in the FFmpeg code); with
+// `skipSpeakers`, that stream is left out: its sound plays from a file of its own on a track of its own.
 class AudioReader {
 public:
     virtual ~AudioReader() = default;
 
     // Throws std::runtime_error if the file cannot be opened. A file with no audio opens and reads silence.
-    static std::unique_ptr<AudioReader> open(const std::string& path, int sampleRate = 48000, int channels = 2);
+    static std::unique_ptr<AudioReader> open(const std::string& path, int sampleRate = 48000, int channels = 2,
+                                             bool skipSpeakers = false);
 
     // Audio streams found in the file.
     [[nodiscard]] virtual int streams() const = 0;

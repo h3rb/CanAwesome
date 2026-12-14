@@ -1481,3 +1481,124 @@ TEST_CASE("faces found in a clip are kept, and blended between samples", "[core]
     bus.undo();
     CHECK_FALSE(p.tracks[0].clips[0].params.contains("faces"));
 }
+
+TEST_CASE("clips pinned together move, trim, split and delete as one until unpinned", "[core][timeline][pin]")
+{
+    Project p;
+    CommandBus bus;
+    addTimelineCommands(bus, p);
+    const auto screenMedia = bus.execute("media.add", {{"path", "take.mkv"}, {"duration", 10.0}, {"audio", true}, {"speakersApart", true}})["id"].get<std::string>();
+    const auto speakersMedia = bus.execute("media.add", {{"path", "take speakers.mka"}, {"duration", 10.2}, {"video", false}, {"audio", true}})["id"].get<std::string>();
+    const auto screenTrack = bus.execute("track.add", {{"name", "Screen"}})["id"].get<std::string>();
+    const auto soundTrack = bus.execute("track.add", {{"name", "Speakers"}, {"kind", "audio"}})["id"].get<std::string>();
+    const auto screen = bus.execute("clip.add", {{"track", screenTrack}, {"media", screenMedia}, {"start", 0.0}})["id"].get<std::string>();
+    // The speakers' first sample came a little after the screen's.
+    const auto speakers = bus.execute("clip.add", {{"track", soundTrack}, {"media", speakersMedia}, {"start", 0.05}, {"duration", 9.9}})["id"].get<std::string>();
+    CHECK(p.media[0].speakersApart);
+    CHECK(Project::fromJson(p.toJson()).media[0].speakersApart);
+
+    bus.execute("clip.link", {{"clips", {screen, speakers}}});
+    CHECK(bus.undoLabel() == "Pin clips");
+    const auto at = [&](const std::string& id) -> const Clip& {
+        for (const auto& t : p.tracks)
+            for (const auto& c : t.clips)
+                if (c.id == id) return c;
+        FAIL("no clip " << id);
+        throw 0;
+    };
+    CHECK(at(screen).pinned());
+    CHECK(at(screen).link == at(speakers).link);
+
+    // Moving either moves both, keeping the 50 ms between them.
+    bus.execute("clip.move", {{"clip", screen}, {"start", 2.0}});
+    CHECK(at(screen).start == 2'000'000);
+    CHECK(at(speakers).start == 2'050'000);
+    bus.execute("clip.move", {{"clip", speakers}, {"start", 1.05}});
+    CHECK(at(screen).start == 1'000'000);
+    // One that would go before 0 is refused, and nothing moves.
+    CHECK(failure(bus, "clip.move", {{"clip", speakers}, {"start", 0.0}}).find("before 0") != std::string::npos);
+    CHECK(at(screen).start == 1'000'000);
+
+    // Trimming the start of one trims the other by as much, in step.
+    bus.execute("clip.trim", {{"clip", screen}, {"edge", "start"}, {"to", 2.0}});
+    CHECK(at(screen).start == 2'000'000);
+    CHECK(at(screen).in == 1'000'000);
+    CHECK(at(speakers).start == 2'050'000);
+    CHECK(at(speakers).in == 1'000'000);
+    // The end: the speakers stop where their media does instead of refusing.
+    bus.execute("clip.trim", {{"clip", screen}, {"edge", "end"}, {"to", 8.0}});
+    CHECK(at(screen).end() == 8'000'000);
+    CHECK(at(speakers).end() == 8'050'000);
+
+    // A split splits both; the right halves are pinned to each other, not to the left ones.
+    const Json halves = bus.execute("clip.split", {{"clip", screen}, {"at", 5.0}});
+    const std::string right = halves["right"].get<std::string>();
+    REQUIRE(p.tracks[1].clips.size() == 2);
+    const std::string soundRight = p.tracks[1].clips[1].id;
+    CHECK(at(soundRight).start == 5'000'000);
+    CHECK(at(soundRight).in == 3'950'000); // where the speakers were at 5 s
+    CHECK(at(right).link == at(soundRight).link);
+    CHECK(at(right).link != at(screen).link);
+    CHECK(at(screen).link == at(speakers).link);
+
+    // Unpinned, the speakers move alone; pinned again, they follow from where they are.
+    bus.execute("clip.pin", {{"clip", speakers}, {"pinned", false}});
+    CHECK(bus.undoLabel() == "Unpin clip");
+    CHECK(!at(speakers).pinned());
+    bus.execute("clip.move", {{"clip", speakers}, {"start", 2.1}});
+    CHECK(at(screen).start == 2'000'000);
+    bus.execute("clip.move", {{"clip", screen}, {"start", 2.5}});
+    CHECK(at(speakers).start == 2'100'000);
+    CHECK(Project::fromJson(p.toJson()).toJson() == p.toJson()); // link and unpinned are saved
+    bus.execute("clip.pin", {{"clip", speakers}, {"pinned", true}});
+    bus.execute("clip.move", {{"clip", screen}, {"start", 2.0}});
+    CHECK(at(speakers).start == 1'600'000);
+    CHECK(failure(bus, "clip.pin", {{"clip", speakers}, {"pinned", true}}).find("already") != std::string::npos);
+
+    // Speed: the pinned media clip plays as fast.
+    bus.execute("clip.set-speed", {{"clip", right}, {"speed", 2.0}});
+    CHECK(at(soundRight).speed == 2.0);
+    CHECK(at(soundRight).duration == at(right).duration);
+
+    // Ripple delete takes both out and closes each track up.
+    const std::size_t before = p.tracks[0].clips.size() + p.tracks[1].clips.size();
+    bus.execute("clip.delete", {{"clip", screen}, {"ripple", true}});
+    CHECK(p.tracks[0].clips.size() + p.tracks[1].clips.size() == before - 2);
+    CHECK(at(right).start == at(soundRight).start);
+
+    // A copy is pinned to nothing.
+    const auto copy = bus.execute("clip.duplicate", {{"clip", right}})["id"].get<std::string>();
+    CHECK(at(copy).link.empty());
+}
+
+TEST_CASE("cutting or putting in time keeps pinned halves apart", "[core][timeline][pin]")
+{
+    Project p;
+    CommandBus bus;
+    addTimelineCommands(bus, p);
+    const auto m = bus.execute("media.add", {{"path", "take.mkv"}, {"duration", 10.0}, {"audio", true}})["id"].get<std::string>();
+    const auto s = bus.execute("media.add", {{"path", "take speakers.mka"}, {"duration", 10.0}, {"video", false}, {"audio", true}})["id"].get<std::string>();
+    const auto v = bus.execute("track.add", {{"name", "Screen"}})["id"].get<std::string>();
+    const auto a = bus.execute("track.add", {{"name", "Speakers"}, {"kind", "audio"}})["id"].get<std::string>();
+    const auto screen = bus.execute("clip.add", {{"track", v}, {"media", m}, {"start", 0.0}})["id"].get<std::string>();
+    const auto sound = bus.execute("clip.add", {{"track", a}, {"media", s}, {"start", 0.0}})["id"].get<std::string>();
+    bus.execute("clip.link", {{"clips", {screen, sound}}});
+    bus.execute("timeline.cut", {{"from", 2.0}, {"to", 3.0}});
+    REQUIRE(p.tracks[0].clips.size() == 2);
+    REQUIRE(p.tracks[1].clips.size() == 2);
+    CHECK(p.tracks[0].clips[0].link == p.tracks[1].clips[0].link);
+    CHECK(p.tracks[0].clips[1].link == p.tracks[1].clips[1].link);
+    CHECK(p.tracks[0].clips[0].link != p.tracks[0].clips[1].link);
+    // Moving the right half leaves the left alone.
+    bus.execute("clip.move", {{"clip", p.tracks[0].clips[1].id}, {"start", 4.0}});
+    CHECK(p.tracks[0].clips[0].start == 0);
+    CHECK(p.tracks[1].clips[1].start == 4'000'000);
+
+    bus.execute("timeline.insert", {{"at", 1.0}, {"duration", 1.0}});
+    REQUIRE(p.tracks[0].clips.size() == 3);
+    CHECK(p.tracks[0].clips[1].link == p.tracks[1].clips[1].link);
+    CHECK(p.tracks[0].clips[1].link != p.tracks[0].clips[0].link);
+    // Closing the gaps on the screen track brings the pinned speakers along.
+    bus.execute("track.close-gaps", {{"track", v}});
+    for (std::size_t i = 0; i < 3; ++i) CHECK(p.tracks[0].clips[i].start == p.tracks[1].clips[i].start);
+}

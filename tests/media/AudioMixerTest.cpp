@@ -88,7 +88,7 @@ double rmsOf(const std::vector<float>& out)
 
 AudioMixer::Opener fakes(std::map<std::string, int>* opened = nullptr)
 {
-    return [opened](const std::string& path, int rate, int channels) -> std::unique_ptr<AudioReader> {
+    return [opened](const std::string& path, int rate, int channels, bool) -> std::unique_ptr<AudioReader> {
         if (opened != nullptr) ++(*opened)[path];
         if (path == "missing") throw std::runtime_error("no such file");
         return std::make_unique<FakeReader>(0.1, path == "silent" ? 0 : 1, rate, channels);
@@ -132,7 +132,7 @@ TEST_CASE("a ducked clip is turned down while the others are heard", "[media][mi
         float level_;
         int channels_;
     };
-    const AudioMixer::Opener steady = [](const std::string& path, int, int channels) -> std::unique_ptr<AudioReader> {
+    const AudioMixer::Opener steady = [](const std::string& path, int, int channels, bool) -> std::unique_ptr<AudioReader> {
         return std::make_unique<Steady>(path == "voice" ? 0.2f : 0.1f, channels);
     };
     // Music over the whole 8 s, the voice from 2 s to 4 s.
@@ -190,7 +190,7 @@ TEST_CASE("the mixer seeks into the middle of a clip and skips files it cannot u
 TEST_CASE("a clip played faster or slower keeps its pitch", "[media][mixer]")
 {
     constexpr int kToneRate = 48000;
-    const AudioMixer::Opener tone = [](const std::string&, int rate, int channels) { return std::make_unique<ToneReader>(rate, channels); };
+    const AudioMixer::Opener tone = [](const std::string&, int rate, int channels, bool) { return std::make_unique<ToneReader>(rate, channels); };
     for (const double speed : {2.0, 0.5, 1.5, 4.0}) {
         MixClip c{"tone", 0, 0, 4'000'000'000};
         c.speed = speed;

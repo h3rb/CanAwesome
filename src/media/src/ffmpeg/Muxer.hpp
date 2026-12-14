@@ -21,6 +21,25 @@ namespace canawesome::media {
 
 class VideoEncoder;
 
+// How a recording marks its speakers (system audio) stream: a tag Matroska keeps, and the handler name MP4
+// keeps (it drops other tags). The editor puts that stream on a track of its own.
+inline constexpr const char* kSourceTag = "CANAWESOME_SOURCE";
+inline constexpr const char* kSpeakersSource = "speakers";
+inline constexpr const char* kSpeakersHandler = "CanAwesome speakers";
+inline void markSpeakersStream(AVStream* s)
+{
+    av_dict_set(&s->metadata, kSourceTag, kSpeakersSource, 0);
+    av_dict_set(&s->metadata, "handler_name", kSpeakersHandler, 0);
+}
+inline bool isSpeakersStream(const AVStream* s)
+{
+    if (s == nullptr || s->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) return false;
+    const AVDictionaryEntry* tag = av_dict_get(s->metadata, kSourceTag, nullptr, 0);
+    if (tag != nullptr && std::string(tag->value) == kSpeakersSource) return true;
+    const AVDictionaryEntry* handler = av_dict_get(s->metadata, "handler_name", nullptr, 0);
+    return handler != nullptr && std::string(handler->value) == kSpeakersHandler;
+}
+
 class Muxer {
 public:
     explicit Muxer(const std::string& path, const RecordingOptions& options = {});

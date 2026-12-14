@@ -40,6 +40,15 @@ struct ExtraVideo {
 };
 [[nodiscard]] std::vector<ExtraVideo> extraVideoTracks(const std::string& input);
 
+// The speakers (system audio) track a recording keeps next to its screen and microphones, marked by the
+// recorder. None (stream -1) in a file that has no other picture or sound track.
+struct SpeakersTrack {
+    int stream = -1;     // the file's track number; -1: none
+    double offset = 0;   // seconds its first sample comes after the file's start (negative: before)
+    double seconds = 0;  // how long it is
+};
+[[nodiscard]] SpeakersTrack speakersTrack(const std::string& input);
+
 // Copies track `stream` of `input`, alone, into a new file at `output` without re-encoding.
 void extractTrack(const std::string& input, int stream, const std::string& output);
 

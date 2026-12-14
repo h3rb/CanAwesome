@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl
+import CanAwesome
 
 // The project's tracks as rows of clips under the preview. Click empty space to move the playhead and
 // clear the selection; click a clip to select it. Drag a clip to move it (sideways in time, up or down
@@ -17,12 +19,28 @@ Rectangle {
     signal seekRequested(real seconds)
     // From the clip menu, for the selected clip: cut, copy, paste, duplicate, delete, ripple-delete, split,
     // separate-audio, remove-transitions, properties. The window runs them, as it does their shortcuts.
+    // Pin and unpin (clips of one recording) run here.
     signal clipAction(string action)
     // "Paste here" on empty track space: the track's id and the time, seconds.
     signal pasteRequested(string track, real at)
     // Something has been copied or cut: what it is ("" for media, else its plugin) and paste can go.
     property bool canPaste: false
     property string pasteKind: ""
+    // While a clip is moved or trimmed, the clips pinned to it (same link) show where they will land too:
+    // shifted by liveShift (a move), their start by liveStartShift and their end by liveEndShift (trims).
+    property string liveLink: ""
+    property string liveFrom: ""
+    property real liveShift: 0
+    property real liveStartShift: 0
+    property real liveEndShift: 0
+    function followGesture(c, shift, startShift, endShift) {
+        liveLink = c.pinned === true ? (c.link || "") : ""
+        liveFrom = c.id
+        liveShift = shift
+        liveStartShift = startShift
+        liveEndShift = endShift
+    }
+    function endGesture() { liveLink = ""; liveShift = 0; liveStartShift = 0; liveEndShift = 0 }
     // The marked part (I and O keys), in seconds; below 0: not set. Shaded on the ruler and the tracks.
     property real rangeIn: -1
     property real rangeOut: -1
@@ -442,11 +460,20 @@ Rectangle {
                         property real liveDuration: modelData.duration
                         property int trackOffset: 0
                         readonly property bool busy: move.active || leftEdge.active || rightEdge.active
+                        // Pinned to the clip being moved or trimmed: it goes along.
+                        readonly property bool following: strip.liveLink !== "" && modelData.pinned === true
+                                                          && modelData.link === strip.liveLink && modelData.id !== strip.liveFrom
+                        readonly property real shownStart: busy ? liveStart
+                                                         : following ? Math.max(0, modelData.start + strip.liveShift + strip.liveStartShift)
+                                                         : modelData.start
+                        readonly property real shownDuration: busy ? liveDuration
+                                                            : following ? modelData.duration - strip.liveStartShift + strip.liveEndShift
+                                                            : modelData.duration
 
-                        x: strip.timeX(busy ? liveStart : modelData.start)
+                        x: strip.timeX(shownStart)
                         y: 3 + trackOffset * strip.rowHeight
-                        z: busy ? 2 : 0
-                        width: Math.max(2, (busy ? liveDuration : modelData.duration) * strip.pxPerSecond)
+                        z: busy || following ? 2 : 0
+                        width: Math.max(2, shownDuration * strip.pxPerSecond)
                         height: strip.rowHeight - 6
                         radius: 4
                         // Callouts in amber, media in blue.
@@ -586,8 +613,28 @@ Rectangle {
                             elide: Text.ElideRight
                             color: "#f4f4f5"
                             font.pixelSize: 11
+                            anchors.leftMargin: pinMark.visible ? 20 : 6
                             text: clip.modelData.freeze ? qsTr("Freeze: %1").arg(clip.modelData.name)
                                   : (clip.modelData.speed || 1) !== 1 ? clip.modelData.name + "  " + (clip.modelData.speed * 100).toFixed(0) + "%" : clip.modelData.name
+                        }
+                        // Pinned to the rest of its take (the screen, its speakers, its webcams); crossed out
+                        // when unpinned. Right-click to pin or unpin.
+                        IconImage {
+                            id: pinMark
+                            objectName: "pinMark"
+                            visible: (clip.modelData.link || "") !== "" && clip.width > 30
+                            x: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 12
+                            height: 12
+                            sourceSize: Qt.size(24, 24)
+                            source: Ui.icon(clip.modelData.pinned ? "pin" : "unpin")
+                            color: clip.modelData.pinned ? "#f4f4f5" : "#a1a1aa"
+                            HoverHandler { id: pinHover }
+                            ToolTip.visible: pinHover.hovered
+                            ToolTip.delay: 500
+                            ToolTip.text: clip.modelData.pinned ? qsTr("Pinned to the rest of its recording: they move, trim and split together")
+                                                                : qsTr("Unpinned from its recording: it moves on its own. Right-click to pin it again")
                         }
 
                         // Takes the press, so the strip underneath does not seek or clear the selection; a
@@ -628,11 +675,13 @@ Rectangle {
                                     if (clip.trackOffset !== 0) params.track = strip.project.tracks[to].id
                                     const changed = Math.abs(clip.liveStart - clip.modelData.start) > 1e-6 || clip.trackOffset !== 0
                                     clip.reset()
+                                    strip.endGesture()
                                     if (changed) strip.runLater("clip.move", params)
                                 }
                                 onTranslationChanged: {
                                     const raw = Math.max(0, clip.modelData.start + translation.x / strip.pxPerSecond)
                                     clip.liveStart = Math.max(0, strip.snapMove(raw, clip.modelData.duration, clip.modelData.id))
+                                    strip.followGesture(clip.modelData, clip.liveStart - clip.modelData.start, 0, 0)
                                     const rowY = row.y + clip.height / 2 + translation.y + strip.rowsTop
                                     clip.trackOffset = strip.trackIndexAt(rowY) - row.index
                                 }
@@ -658,6 +707,7 @@ Rectangle {
                                     const to = clip.liveStart
                                     const changed = Math.abs(to - clip.modelData.start) > 1e-6
                                     clip.reset()
+                                    strip.endGesture()
                                     if (changed) strip.runLater("clip.trim", { clip: clip.modelData.id, edge: "start", to: to })
                                 }
                                 onTranslationChanged: {
@@ -666,6 +716,7 @@ Rectangle {
                                     t = Math.max(0, Math.min(t, end - 0.01))
                                     clip.liveStart = t
                                     clip.liveDuration = end - t
+                                    strip.followGesture(clip.modelData, 0, t - clip.modelData.start, 0)
                                 }
                             }
                         }
@@ -688,12 +739,14 @@ Rectangle {
                                     const to = clip.modelData.start + clip.liveDuration
                                     const changed = Math.abs(clip.liveDuration - clip.modelData.duration) > 1e-6
                                     clip.reset()
+                                    strip.endGesture()
                                     if (changed) strip.runLater("clip.trim", { clip: clip.modelData.id, edge: "end", to: to })
                                 }
                                 onTranslationChanged: {
                                     const end = strip.snap(clip.modelData.start + clip.modelData.duration + translation.x / strip.pxPerSecond,
                                                            clip.modelData.id)
                                     clip.liveDuration = Math.max(0.01, end - clip.modelData.start)
+                                    strip.followGesture(clip.modelData, 0, 0, clip.liveDuration - clip.modelData.duration)
                                 }
                             }
                         }
@@ -888,6 +941,19 @@ Rectangle {
             visible: fits
             height: visible ? implicitHeight : 0
             onTriggered: clipMenu.act("separate-audio")
+        }
+        MenuItem {
+            objectName: "clipPin"
+            // Clips recorded together (the screen, what the speakers played, the webcams) are pinned so they
+            // stay in step; unpin one to move it on its own, and pin it again later.
+            readonly property bool linked: clipMenu.target !== null && (clipMenu.target.link || "") !== ""
+            text: !linked ? "" : clipMenu.target.pinned ? qsTr("Unpin from its recording") : qsTr("Pin to its recording again")
+            visible: linked
+            height: visible ? implicitHeight : 0
+            onTriggered: {
+                const id = clipMenu.target.id, pin = !clipMenu.target.pinned
+                strip.runLater("clip.pin", { clip: id, pinned: pin })
+            }
         }
         MenuItem {
             objectName: "clipRemoveTransitions"
