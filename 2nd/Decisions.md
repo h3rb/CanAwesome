@@ -37,3 +37,4 @@ Numbered, never renumbered. Superseded decisions stay, marked as such.
 | [[decisions/0031 The name AwesomeCam\|0031]] | The name AwesomeCam | Superseded by 0033 |
 | [[decisions/0032 Sidebar and modifiers\|0032]] | Sidebar and modifiers | Accepted |
 | [[decisions/0033 The name CanAwesome\|0033]] | The name CanAwesome | Accepted |
+| [[decisions/0034 Teleprompter\|0034]] | Teleprompter | Accepted |

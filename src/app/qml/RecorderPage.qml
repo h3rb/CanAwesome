@@ -317,6 +317,106 @@ Pane {
         countdown.start()
     }
 
+    // The teleprompter: its settings live in the project file (ProjectController.teleprompter); a project
+    // without them starts from the preferred ones (Save as Preferred), else from the defaults.
+    property var prompter: ({})
+    property var prompterDisplays: Teleprompter.displays()
+    Settings {
+        id: promptPrefs
+        category: "teleprompter"
+        property string preferred: ""
+    }
+    function prompterDefaults() {
+        const found = Teleprompter.prompterDisplay()
+        // A prompter's own screen: filled, mirrored for its glass. Else a window near the top of the main display.
+        return found >= 0 ? { display: found, fill: true, mirror: true, flip: false, speed: 4, fontSize: 56, follow: true }
+                          : { display: 0, fill: false, mirror: false, flip: false, speed: 4, fontSize: 56, follow: true }
+    }
+    // Where the window is and how it reads: what Save as Preferred keeps (not the script).
+    function prompterPlace() {
+        return { x: teleprompter.x, y: teleprompter.y, width: teleprompter.width, height: teleprompter.height,
+                 display: page.prompter.display || 0, fill: page.prompter.fill === true, mirror: page.prompter.mirror === true,
+                 flip: page.prompter.flip === true, speed: teleprompter.speed, fontSize: teleprompter.fontSize,
+                 follow: page.prompter.follow !== false }
+    }
+    function setPrompter(changes) {
+        const next = Object.assign({}, page.prompter, changes)
+        page.prompter = next
+        if (page.project !== null) page.project.setTeleprompter(next)
+    }
+    function loadPrompter() {
+        let p = page.project !== null ? page.project.teleprompter() : ({})
+        if (Object.keys(p).length === 0) {
+            p = page.prompterDefaults()
+            if (promptPrefs.preferred !== "") {
+                try { p = Object.assign(p, JSON.parse(promptPrefs.preferred)) } catch (e) {}
+            }
+        }
+        page.prompter = p
+        page.prompterDisplays = Teleprompter.displays()
+        teleprompter.speed = p.speed || 4
+        teleprompter.fontSize = p.fontSize || 56
+        if (p.width > 0 && p.height > 0) {
+            teleprompter.width = p.width
+            teleprompter.height = p.height
+        }
+        if (p.x !== undefined && p.y !== undefined) {
+            teleprompter.x = p.x
+            teleprompter.y = p.y
+        } else {
+            const s = Qt.application.screens[Math.min(p.display || 0, Qt.application.screens.length - 1)]
+            if (s) {
+                teleprompter.x = s.virtualX + (s.width - teleprompter.width) / 2
+                teleprompter.y = s.virtualY + 40
+            }
+        }
+    }
+    // A project opened, saved elsewhere or made new: its teleprompter.
+    property string prompterProject: page.project !== null ? page.project.filePath : ""
+    onPrompterProjectChanged: page.loadPrompter()
+    property string prompterError: ""
+
+    TeleprompterWindow {
+        id: teleprompter
+        script: page.prompter.script || ""
+        mirror: page.prompter.mirror === true
+        flip: page.prompter.flip === true
+        fill: page.prompter.fill === true
+        targetScreen: Qt.application.screens[Math.min(page.prompter.display || 0, Math.max(0, Qt.application.screens.length - 1))] || null
+        onPlaceChanged: if (visible) page.setPrompter({ x: x, y: y, width: width, height: height })
+        onSpeedChanged: if (page.prompter.speed !== speed) page.setPrompter({ speed: speed })
+        onFontSizeChanged: if (page.prompter.fontSize !== fontSize) page.setPrompter({ fontSize: fontSize })
+    }
+    // Scrolling with the recording: the count shows on the teleprompter too, scrolling starts with the
+    // recording, pauses with it and stops with it.
+    readonly property bool prompterFollows: teleprompter.visible && page.prompter.follow !== false
+    Connections {
+        target: countdown
+        enabled: page.prompterFollows
+        function onRemainingChanged() { teleprompter.showCount(countdown.running ? countdown.remaining : 0) }
+        function onFinished() { teleprompter.showCount(0) }
+    }
+    Connections {
+        target: rec
+        enabled: page.prompterFollows
+        function onRecordingChanged() {
+            teleprompter.showCount(0)
+            if (rec.recording && !rec.replay) teleprompter.play()
+            else teleprompter.pause()
+        }
+        function onStatusChanged() {
+            if (!rec.recording || rec.replay) return
+            if (rec.paused && teleprompter.playing) {
+                page.prompterPausedByRecording = true
+                teleprompter.pause()
+            } else if (!rec.paused && page.prompterPausedByRecording) {
+                page.prompterPausedByRecording = false
+                teleprompter.play()
+            }
+        }
+    }
+    property bool prompterPausedByRecording: false
+
     Countdown {
         id: countdown
         objectName: "countdown"
@@ -378,7 +478,10 @@ Pane {
         page.heightBeforeFit = 0
     }
     onVisibleChanged: if (visible) Qt.callLater(page.fitWindow); else page.unfitWindow()
-    Component.onCompleted: fitTimer.start()
+    Component.onCompleted: {
+        fitTimer.start()
+        page.loadPrompter()
+    }
     // Once the device lists have filled in.
     Timer { id: fitTimer; interval: 400; onTriggered: page.fitWindow() }
 
@@ -710,6 +813,154 @@ Pane {
                     ToolTip.visible: hovered
                     ToolTip.delay: 400
                     ToolTip.text: qsTr("Where a finished recording goes. At the beginning or the cursor, what is already there moves later to make room; Collected Media keeps it off the timeline, ready to drag on")
+                }
+
+                SectionHeader { text: qsTr("Teleprompter") }
+
+                Label { text: qsTr("Script") }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label {
+                        objectName: "scriptName"
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: 300
+                        elide: Text.ElideMiddle
+                        readonly property string script: page.prompter.script || ""
+                        text: page.prompterError !== "" ? page.prompterError
+                              : (page.prompter.scriptName || "") !== "" ? page.prompter.scriptName
+                              : script !== "" ? qsTr("A script") : qsTr("None loaded")
+                        color: page.prompterError !== "" ? "#f87171" : script !== "" ? "#e4e4e7" : "#8b8b93"
+                        ToolTip.visible: scriptHover.hovered && script !== ""
+                        ToolTip.text: qsTr("%1 words, about %2 minutes read aloud").arg(script.split(/\s+/).filter(w => w !== "").length)
+                                      .arg(Math.max(1, Math.round(script.split(/\s+/).filter(w => w !== "").length / 150)))
+                        HoverHandler { id: scriptHover }
+                    }
+                    Button {
+                        objectName: "loadScript"
+                        icon.source: Ui.icon("open")
+                        icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                        display: AbstractButton.TextBesideIcon
+                        text: qsTr("Load…")
+                        onClicked: scriptDialog.open()
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Load a script to read from: plain text or Markdown")
+                    }
+                    Button {
+                        objectName: "rehearse"
+                        icon.source: Ui.icon("play")
+                        icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                        display: AbstractButton.TextBesideIcon
+                        text: qsTr("Rehearsal Run")
+                        enabled: (page.prompter.script || "") !== ""
+                        onClicked: teleprompter.rehearse(countdownBox.checked ? countdownSeconds.value : 0)
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Practise the read without recording: the teleprompter counts down, scrolls from the top and times you")
+                    }
+                    FileDialog {
+                        id: scriptDialog
+                        title: qsTr("Load a script")
+                        nameFilters: [qsTr("Scripts (*.txt *.md *.markdown)"), qsTr("All files (*)")]
+                        onAccepted: {
+                            const text = Teleprompter.readScript(selectedFile)
+                            page.prompterError = text === "" ? Teleprompter.lastError() : ""
+                            if (text === "") return
+                            const url = selectedFile.toString()
+                            page.setPrompter({ script: text, scriptPath: decodeURIComponent(url.replace(/^file:\/\/\/(?=[A-Za-z]:)/, "").replace(/^file:\/\//, "")),
+                                               scriptName: decodeURIComponent(url.substring(url.lastIndexOf("/") + 1)) })
+                            teleprompter.top()
+                        }
+                    }
+                }
+
+                Label { text: qsTr("Window") }
+                RowLayout {
+                    CheckBox {
+                        id: showPrompter
+                        objectName: "showTeleprompter"
+                        text: qsTr("Show the teleprompter")
+                        checked: teleprompter.visible
+                        onToggled: checked ? teleprompter.show() : teleprompter.hide()
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("A window of its own that stays on top and out of recordings. Space plays and pauses, Up and Down change the speed")
+                    }
+                    CheckBox {
+                        objectName: "prompterFollows"
+                        text: qsTr("Scroll while recording")
+                        checked: page.prompter.follow !== false
+                        onToggled: page.setPrompter({ follow: checked })
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Start scrolling when recording starts (after the count down), pause with it and stop when it stops")
+                    }
+                }
+
+                Label { text: qsTr("Display") }
+                RowLayout {
+                    ComboBox {
+                        id: prompterDisplayBox
+                        objectName: "prompterDisplay"
+                        implicitWidth: 230
+                        textRole: "text"
+                        model: page.prompterDisplays.map(d => ({ text: (d.prompter ? qsTr("Prompter: ") : "") + (d.model !== "" ? d.model : d.name)
+                                                                         + "  " + d.width + "×" + d.height }))
+                        currentIndex: Math.min(Math.max(0, page.prompter.display !== undefined ? page.prompter.display : 0), count - 1)
+                        onActivated: page.setPrompter({ display: currentIndex })
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("The display the teleprompter goes on. A prompter that is a screen of its own (such as the Elgato Prompter) is picked when found; a glass prompter over a monitor, tablet or phone is that display")
+                    }
+                    CheckBox {
+                        objectName: "prompterFill"
+                        text: qsTr("Fill it")
+                        checked: page.prompter.fill === true
+                        onToggled: page.setPrompter({ fill: checked })
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Cover that whole display, as a prompter's own screen wants")
+                    }
+                    CheckBox {
+                        objectName: "prompterMirror"
+                        text: qsTr("Mirror")
+                        checked: page.prompter.mirror === true
+                        onToggled: page.setPrompter({ mirror: checked })
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Left to right, so the words read the right way round in a prompter's glass")
+                    }
+                    CheckBox {
+                        objectName: "prompterFlip"
+                        text: qsTr("Flip")
+                        checked: page.prompter.flip === true
+                        onToggled: page.setPrompter({ flip: checked })
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Upside down, for a glass that reflects a screen lying below it")
+                    }
+                }
+
+                Label { text: qsTr("Position") }
+                RowLayout {
+                    Label {
+                        text: qsTr("Kept with this project")
+                        color: "#8b8b93"
+                        ToolTip.visible: keptHover.hovered
+                        ToolTip.text: qsTr("Where the teleprompter sits, its display, speed, text size and mirroring are saved in the project file. A new project starts from the preferred ones")
+                        HoverHandler { id: keptHover }
+                    }
+                    Button {
+                        objectName: "prompterSavePreferred"
+                        icon.source: Ui.icon("save")
+                        icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                        display: AbstractButton.TextBesideIcon
+                        text: qsTr("Save as Preferred")
+                        onClicked: preferredConfirm.open()
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Make this place and these settings the teleprompter's starting point for every project")
+                    }
+                    MessageDialog {
+                        id: preferredConfirm
+                        title: qsTr("Save as Preferred")
+                        text: qsTr("Are you sure?  This will overwrite the current global preferences for the Teleprompter.")
+                        buttons: MessageDialog.Yes | MessageDialog.No
+                        onButtonClicked: (button, role) => {
+                            if (button === MessageDialog.Yes) promptPrefs.preferred = JSON.stringify(page.prompterPlace())
+                        }
+                    }
                 }
 
             }

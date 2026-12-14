@@ -44,6 +44,18 @@ To catch a moment you didn't know was coming, such as a bug or a great play, tic
 
 A replay starts on the last keyframe before the stretch, so it can run up to a second or two longer than you picked. Webcam, microphones and computer audio are kept too; cursor data for auto-zoom is not.
 
+### Teleprompter
+
+Read your script while you record. Under **Teleprompter** on the Record tab, press **Load…** to open a script: plain text (`.txt`) or Markdown (`.md`, shown without its formatting marks). Tick **Show the teleprompter** for a window that stays on top of everything and is **left out of the recording**, even when you record the display it is on (Windows 10 version 2004 or later).
+
+- **Scroll while recording** (on by default): the teleprompter shows the count down, starts scrolling when recording starts, pauses with it and stops with it.
+- **Rehearsal Run** practises the read without recording: it counts down (when **Count down Timer** is on), scrolls from the top and times you. The time of the last full read stays on the window's bar.
+- In the window: **Space** (or **B**) plays and pauses, **Up** and **Down** change the speed, **Page Up** and **Page Down** jump a screen, **Home** goes back to the top, and **Ctrl+plus** and **Ctrl+minus** change the text size. The wheel scrolls by hand while paused. Drag the window by its text, and resize it from a corner. The bar at the bottom shows while paused or when the pointer is over the window. Most presentation remotes and foot pedals send these keys, so they work when the teleprompter window has focus.
+- **Display** picks the screen it goes on; **Fill it** covers that whole screen. **Mirror** reverses left and right for a beam-splitter glass, and **Flip** turns it upside down for a glass that reflects a screen lying below it.
+- **Prompter hardware:** a prompter with a screen of its own that Windows sees as a monitor, such as the Elgato Prompter or Prompter XL (USB-C), is listed as "Prompter:" and picked, filled and mirrored by default the first time. Glass prompters that sit over a monitor, tablet or phone you already have (for example, Neewer or Glide Gear models) can't be detected. Pick that display and tick **Mirror** yourself. Software prompters on another device need nothing from CanAwesome. *Prompter hardware support is untested: we don't have these devices. If you do, please tell us how it works (see the README).*
+
+Where the window sits, its display, speed, text size and mirroring, and the script itself are **saved in the project file**. A new project starts from the **preferred** settings: press **Save as Preferred** to make the current ones the starting point for every project (it asks first, because it replaces the ones saved before).
+
 The choices on this tab are remembered for next time. If you plug in a microphone or camera, press **Refresh**, at the right end of the Peripherals heading.
 
 If the app or the computer stops while recording, the next start offers to repair the file. It keeps everything up to the last second or so.
