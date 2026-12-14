@@ -1015,7 +1015,8 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     }
                     std::vector<std::string> ids{id};
                     for (const auto& o : partnersOf(p, ref.clip())) {
-                        const Clip& c = clipById(p, o).clip();
+                        const ClipRef partner = clipById(p, o);
+                        const Clip& c = partner.clip();
                         if (at - c.start >= kMinClip && c.end() - at >= kMinClip) ids.push_back(o);
                     }
                     const std::string rightLink = ref.clip().pinned() ? newId(p, 'k') : ref.clip().link;
@@ -1344,7 +1345,8 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     const double speed = a["speed"].get<double>();
                     const std::string id = a["clip"].get<std::string>();
                     {
-                        const Clip& c = clipById(p, id).clip();
+                        const ClipRef speedTarget = clipById(p, id);
+                        const Clip& c = speedTarget.clip();
                         if (!c.plugin.empty()) refuse(c.id + " is not a media clip");
                         if (c.freeze) refuse(c.id + " is a freeze frame: it has no speed");
                     }
