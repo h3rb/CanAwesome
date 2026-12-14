@@ -217,6 +217,18 @@ Window {
                             color: !source.on ? (source.hovered ? "#2a2a30" : "#202024")
                                               : source.hovered ? "#1f4f3a" : "#173d2d"
                             border.color: source.on ? "#2f8f62" : "#3f3f46"
+                            // A webcam's own microphone: a small camera in the top right corner.
+                            IconLabel {
+                                visible: source.modelData.kind === "mic" && Ui.isCameraMic(source.modelData.title, deck.recorder.cameras)
+                                anchors.top: parent.top
+                                anchors.right: parent.right
+                                anchors.margins: 4
+                                icon.source: Ui.icon("camera")
+                                icon.color: source.on ? "#86efac" : "#71717a"
+                                icon.width: 12
+                                icon.height: 12
+                                display: AbstractButton.IconOnly
+                            }
                         }
                         contentItem: ColumnLayout {
                             spacing: 2
@@ -244,8 +256,9 @@ Window {
                                 id: label
                                 Layout.alignment: Qt.AlignHCenter
                                 Layout.maximumWidth: 134
-                                text: source.name
-                                elide: Text.ElideRight
+                                text: source.modelData.kind === "mic" ? Ui.shortAudioName(source.name) : source.name
+                                // Cut in the middle, so the start and end of a long name both show.
+                                elide: Text.ElideMiddle
                                 font.pixelSize: 11
                                 color: source.on ? "#e4e4e7" : "#71717a"
                             }

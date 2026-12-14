@@ -1136,6 +1136,7 @@ ApplicationWindow {
         RecorderPage {
             objectName: "recorderPage"
             project: project
+            cursorSeconds: preview.position
             onOpenInPreview: path => {
                 if (!project.hasMedia(path)) project.appendFile(path)
                 tabs.currentIndex = 1

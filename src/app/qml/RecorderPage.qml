@@ -14,6 +14,8 @@ Pane {
     signal openInPreview(string path)
     // Where finished recordings go, and whose command bus gets record.start / record.stop.
     property ProjectController project: null
+    // The playhead on the Preview tab, in seconds: where "Insert at the cursor frame" puts a recording.
+    property real cursorSeconds: 0
 
     padding: 16
     background: Rectangle { color: "#18181b" }
@@ -23,8 +25,8 @@ Pane {
         objectName: "recorder"
         project: page.project
         onRecordingFinished: path => {
-            if (addToTimelineBox.checked && page.project !== null && !page.project.hasMedia(path))
-                page.project.appendFile(path)
+            if (page.project !== null && !page.project.hasMedia(path))
+                page.project.placeRecording(path, whenStoppedBox.currentValue, page.cursorSeconds)
             if (page.editAfterStop && !rec.replay) {
                 page.editAfterStop = false
                 page.showWindow()
@@ -112,7 +114,8 @@ Pane {
         property bool minimize: false        // before the control deck: minimize while recording (read once)
         property string whileRecording: "unset" // "open", "deck" or "minimize"
         property string startOff: "{}" // the sources to start switched off, as a JSON object of keys
-        property alias addToTimeline: addToTimelineBox.checked
+        property bool addToTimeline: true   // before "When I stop" was a choice (read once)
+        property int whenStopped: -1        // the index in whenStoppedBox; -1 until picked
         property alias fps: fpsBox.currentIndex
         property alias systemAudio: systemAudio.checked
         property alias format: formatBox.currentIndex
@@ -300,7 +303,7 @@ Pane {
             replay: replayBox.checked ? replayLength.currentValue : 0
         }
         // Instant replay keeps only the last seconds, so there is nothing to count down to.
-        if (!countdownBox.checked || replayBox.checked) {
+        if (!countdownBox.checked) {
             page.begin(config)
             return
         }
@@ -540,6 +543,42 @@ Pane {
                 Label { text: qsTr("Computer audio") }
                 CheckBox { id: systemAudio; text: qsTr("Record what the speakers play, on its own track"); ToolTip.visible: hovered; ToolTip.text: qsTr("Record what plays through the speakers, such as a game or a call, on a track of its own") }
 
+                Label { text: qsTr("When I press Record") }
+                CheckBox { id: countdownBox; objectName: "countdownBox"; text: qsTr("Count down 3, 2, 1"); checked: true; ToolTip.visible: hovered; ToolTip.text: qsTr("Count down 3, 2, 1 on screen before recording, or before instant replay starts keeping") }
+
+                Label { text: qsTr("Instant replay") }
+                RowLayout {
+                    Layout.fillWidth: true
+                    CheckBox {
+                        id: replayBox
+                        objectName: "replayBox"
+                        text: qsTr("Keep only the last")
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 600
+                        ToolTip.text: qsTr("Record all session long without filling the disk: only the last stretch is kept, in memory. When something worth keeping happens, press Save replay or Ctrl+Shift+F9 and that stretch becomes a file of its own.")
+                    }
+                    ComboBox {
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("How much to keep: the last 15 seconds to 2 minutes, in memory")
+                        id: replayLength
+                        objectName: "replayLength"
+                        enabled: replayBox.checked
+                        textRole: "text"
+                        valueRole: "value"
+                        model: [{ text: qsTr("15 seconds"), value: 15 }, { text: qsTr("30 seconds"), value: 30 },
+                                { text: qsTr("1 minute"), value: 60 }, { text: qsTr("2 minutes"), value: 120 }]
+                        currentIndex: 1
+                        implicitWidth: 140
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: qsTr("and save it when something good happens")
+                        color: "#8b8b93"
+                        enabled: replayBox.checked
+                    }
+                }
+
                 Label { text: qsTr("While recording") }
                 // Exactly one of the three.
                 RowLayout {
@@ -587,7 +626,24 @@ Pane {
                 }
 
                 Label { text: qsTr("When I stop") }
-                CheckBox { id: addToTimelineBox; text: qsTr("Add the recording to the end of the timeline"); checked: true; ToolTip.visible: hovered; ToolTip.text: qsTr("Put the recording at the end of the timeline when you stop, ready to edit") }
+                ComboBox {
+                    id: whenStoppedBox
+                    objectName: "whenStoppedBox"
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 420
+                    textRole: "text"
+                    valueRole: "value"
+                    model: [{ text: qsTr("Add the recording to the end of the timeline"), value: "end" },
+                            { text: qsTr("Add the recording to the beginning of the timeline"), value: "start" },
+                            { text: qsTr("Save and add to the Collected Media"), value: "media" },
+                            { text: qsTr("Insert at the cursor frame"), value: "cursor" }]
+                    // Before this choice there was a tick box: unticked kept it off the timeline.
+                    currentIndex: saved.whenStopped >= 0 ? saved.whenStopped : saved.addToTimeline ? 0 : 2
+                    onActivated: saved.whenStopped = currentIndex
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 400
+                    ToolTip.text: qsTr("Where a finished recording goes. At the beginning or the cursor, what is already there moves later to make room; Collected Media keeps it off the timeline, ready to drag on")
+                }
 
                 Label { text: qsTr("Save to") }
                 RowLayout {
@@ -815,7 +871,7 @@ Pane {
                             display: AbstractButton.TextBesideIcon
                             id: recordButton
                             text: rec.saving ? qsTr("Saving…") : rec.recording ? qsTr("Stop")
-                                  : replayBox.checked ? qsTr("Start replay") : qsTr("Record")
+                                  : replayBox.checked ? qsTr("Start Replay") : qsTr("Record")
                             enabled: !rec.saving
                             highlighted: !rec.recording
                             font.pixelSize: 18
@@ -927,47 +983,6 @@ Pane {
                     }
                 }
 
-                // The choices for pressing Record, folded in from the form.
-                ColumnLayout {
-                    objectName: "stripOptions"
-                    visible: !rec.recording && !rec.saving
-                    spacing: 6
-                    Label { text: qsTr("When I press Record"); color: "#8b8b93"; font.pixelSize: 12 }
-                    RowLayout {
-                        spacing: 8
-                        OptionChip {
-                            id: countdownBox
-                            objectName: "countdownBox"
-                            iconName: "history"
-                            text: qsTr("Count down")
-                            checked: true
-                            enabled: !replayBox.checked
-                            tip: replayBox.checked ? qsTr("Instant replay starts straight away: it keeps only the last stretch, so there is nothing to count down to")
-                                                   : qsTr("Count down 3, 2, 1 on screen before recording starts")
-                        }
-                        OptionChip {
-                            id: replayBox
-                            objectName: "replayBox"
-                            iconName: "clapperboard"
-                            text: qsTr("Instant replay")
-                            tip: qsTr("Record all session long without filling the disk: only the last stretch is kept, in memory. When something worth keeping happens, press Save replay or Ctrl+Shift+F9 and that stretch becomes a file of its own.")
-                        }
-                        ComboBox {
-                            id: replayLength
-                            objectName: "replayLength"
-                            visible: replayBox.checked
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("How much to keep: the last 15 seconds to 2 minutes, in memory")
-                            textRole: "text"
-                            valueRole: "value"
-                            model: [{ text: qsTr("last 15 s"), value: 15 }, { text: qsTr("last 30 s"), value: 30 },
-                                    { text: qsTr("last 1 min"), value: 60 }, { text: qsTr("last 2 min"), value: 120 }]
-                            currentIndex: 1
-                            implicitWidth: 120
-                        }
-                    }
-                }
-
                 Button {
                     icon.source: Ui.icon("preview")
                     icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
@@ -1065,6 +1080,18 @@ Pane {
             radius: 7
             color: !chip.on ? (chip.hovered ? "#2a2a30" : "#202024") : chip.hovered ? "#1f4f3a" : "#173d2d"
             border.color: chip.on ? "#2f8f62" : "#3f3f46"
+            // A webcam's own microphone: a small camera in the top right corner.
+            IconLabel {
+                visible: chip.kind === "mic" && Ui.isCameraMic(chip.name, rec.cameras)
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: 4
+                icon.source: Ui.icon("camera")
+                icon.color: chip.on ? "#86efac" : "#71717a"
+                icon.width: 12
+                icon.height: 12
+                display: AbstractButton.IconOnly
+            }
         }
         contentItem: ColumnLayout {
             spacing: 2
@@ -1085,8 +1112,9 @@ Pane {
                 id: chipLabel
                 Layout.alignment: Qt.AlignHCenter
                 Layout.maximumWidth: 144
-                text: chip.name
-                elide: Text.ElideRight
+                text: chip.kind === "mic" ? Ui.shortAudioName(chip.name) : chip.name
+                // Cut in the middle, so the start and end of a long name both show.
+                elide: Text.ElideMiddle
                 font.pixelSize: 11
                 color: chip.on ? "#e4e4e7" : "#71717a"
             }
@@ -1102,44 +1130,6 @@ Pane {
                : parent.down ? "#34343b" : parent.hovered ? "#2a2a30" : "#202024"
         border.color: parent && parent.highlighted ? "#3b82f6" : "#3f3f46"
         opacity: parent && !parent.enabled ? 0.5 : 1
-    }
-
-    // An on/off choice on the Record strip, in the same style as the sources.
-    component OptionChip: AbstractButton {
-        id: option
-        property string iconName
-        property string tip
-        checkable: true
-        implicitWidth: Math.max(72, optionLabel.implicitWidth + 16)
-        implicitHeight: 52
-        hoverEnabled: true
-        opacity: enabled ? 1 : 0.5
-        ToolTip.visible: hovered
-        ToolTip.delay: 400
-        ToolTip.text: tip
-        background: Rectangle {
-            radius: 7
-            color: option.checked ? (option.hovered ? "#1e3a5f" : "#172f4d") : option.hovered ? "#2a2a30" : "#202024"
-            border.color: option.checked ? "#3b82f6" : "#3f3f46"
-        }
-        contentItem: ColumnLayout {
-            spacing: 2
-            IconLabel {
-                Layout.alignment: Qt.AlignHCenter
-                icon.source: Ui.icon(option.iconName)
-                icon.color: option.checked ? "#93c5fd" : "#a1a1aa"
-                icon.width: 22
-                icon.height: 22
-                display: AbstractButton.IconOnly
-            }
-            Label {
-                id: optionLabel
-                Layout.alignment: Qt.AlignHCenter
-                text: option.text
-                font.pixelSize: 11
-                color: option.checked ? "#e4e4e7" : "#a1a1aa"
-            }
-        }
     }
 
     // A heading over a group of rows, across both columns, with room for buttons at its far right.
