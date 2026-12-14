@@ -1616,3 +1616,18 @@ TEST_CASE("the teleprompter's settings are saved with the project and undo leave
     const Project back = Project::fromJson(p.toJson());
     CHECK(back.teleprompter == p.teleprompter);
 }
+
+TEST_CASE("the Preview tab's window size is saved with the project and undo leaves it", "[core][timeline]")
+{
+    Project p;
+    CommandBus bus;
+    addTimelineCommands(bus, p);
+    CHECK(p.toJson().contains("editorWindow") == false);
+    bus.execute("track.add", {{"name", "Screen"}});
+    p.editorWindow = {{"width", 1600}, {"height", 900}};
+    bus.undo();
+    CHECK(p.tracks.empty());
+    CHECK(p.editorWindow["width"] == 1600);
+    const Project back = Project::fromJson(p.toJson());
+    CHECK(back.editorWindow == p.editorWindow);
+}

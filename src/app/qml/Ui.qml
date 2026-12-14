@@ -15,6 +15,12 @@ QtObject {
         // Read before Qt starts, too: NativeSplash.cpp (Windows) and main.cpp read ui/skipSplash themselves.
         property bool skipSplash: false
         property bool deckTwoLines: false // the control deck always on two lines, not only on a narrow screen
+        // The window's size on each tab, kept from one run to the next when asked (Preferences); a project's
+        // own Preview size comes first.
+        property bool rememberEditorSize: false
+        property bool rememberRecordSize: false
+        property size editorSize: Qt.size(0, 0)
+        property size recordSize: Qt.size(0, 0)
     }
     readonly property bool deckTwoLines: settings.deckTwoLines
 

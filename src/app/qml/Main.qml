@@ -163,7 +163,145 @@ ApplicationWindow {
         return p.endsWith(".canawesome") || p.endsWith(".awesomecam") || p.endsWith(".camawesome")
     }
     // canawesome project.canawesome opens the project; canawesome a.mkv b.mkv makes a timeline from the files.
+    // The window's size on each tab. Record and Preview each keep the size the window last had there, and
+    // going to a tab gives the window that size back. Preview's is kept in the project as well, and both can
+    // be kept from one run to the next (Preferences). Record without a size of its own fits its content.
+    property var tabSizes: [Qt.size(0, 0), Qt.size(0, 0)]
+    property int sizedTab: tabs.currentIndex
+    property size startSize: Qt.size(0, 0) // before the Record tab fitted it: Preview's size when it has none
+    property bool placed: false // the start-up size and fold are done
+    function sizeFor(tab) {
+        if (tab === 1) {
+            const e = project.editorWindow()
+            if (e.width > 0 && e.height > 0) return Qt.size(e.width, e.height)
+            if (tabSizes[1].width > 0) return tabSizes[1]
+            if (Ui.settings.rememberEditorSize && Ui.settings.editorSize.width > 0) return Ui.settings.editorSize
+            return startSize
+        }
+        if (tabSizes[0].width > 0) return tabSizes[0]
+        if (Ui.settings.rememberRecordSize && Ui.settings.recordSize.width > 0) return Ui.settings.recordSize
+        return Qt.size(0, 0)
+    }
+    function rememberTabSize(tab) {
+        if (folded || visibility !== Window.Windowed) return
+        const here = Qt.size(width, height)
+        const sizes = tabSizes.slice()
+        sizes[tab] = here
+        tabSizes = sizes
+        if (tab === 1) {
+            project.setEditorWindow(width, height)
+            if (Ui.settings.rememberEditorSize) Ui.settings.editorSize = here
+        } else if (Ui.settings.rememberRecordSize) {
+            Ui.settings.recordSize = here
+        }
+    }
+    // Never past the screen the window is on.
+    function applySize(size) {
+        const room = window.screen ? Qt.size(window.screen.desktopAvailableWidth, window.screen.desktopAvailableHeight) : size
+        width = Math.min(size.width, room.width)
+        height = Math.min(size.height, room.height - 40)
+    }
+    function switchTabSize(to) {
+        if (!placed || to === sizedTab) { sizedTab = to; return }
+        rememberTabSize(sizedTab)
+        sizedTab = to
+        if (folded || visibility !== Window.Windowed) return
+        const size = sizeFor(to)
+        recorderPage.autoFit = to !== 0 || size.width <= 0
+        if (size.width > 0) applySize(size)
+        if (to === 0) Qt.callLater(recorderPage.fitWindow)
+    }
+    // The size the window is given on a tab, by hand or by fitting, is that tab's size from then on.
+    onWidthChanged: if (placed) tabSizeTimer.restart()
+    onHeightChanged: if (placed) tabSizeTimer.restart()
+    Timer { id: tabSizeTimer; interval: 300; onTriggered: window.rememberTabSize(window.sizedTab) }
+    // A project opened (or a new one): its own Preview size, when Preview is showing.
+    property string sizedProject: ""
+    Connections {
+        target: project
+        function onChanged() {
+            if (project.filePath === window.sizedProject) return
+            window.sizedProject = project.filePath
+            if (window.placed && tabs.currentIndex === 1 && !window.folded && window.visibility === Window.Windowed) {
+                const e = project.editorWindow()
+                if (e.width > 0) window.applySize(Qt.size(e.width, e.height))
+            }
+        }
+    }
+
+    // Folded down to the Record strip (the arrow at its top right): no title bar, tabs or toolbar; the window
+    // is the strip's size, moves by dragging the strip's background and cannot be resized. Unfolding puts
+    // it back where and how big it was. WindowPlacement keeps the unfolded place meanwhile.
+    property bool folded: false
+    property rect unfoldedPlace: Qt.rect(0, 0, 0, 0)
+    property bool unfoldedMaximized: false
+    function fold() {
+        if (folded) return
+        tabs.currentIndex = 0
+        unfoldedMaximized = visibility === Window.Maximized || visibility === Window.FullScreen
+        if (unfoldedMaximized) showNormal()
+        unfoldedPlace = Qt.rect(x, y, width, height)
+        folded = true
+        flags = Qt.Window | Qt.FramelessWindowHint
+        fitFolded()
+        // New flags give the window a new native frame, which can come back at the old size: size it again.
+        foldTimer.restart()
+    }
+    Timer { id: foldTimer; interval: 150; repeat: true; property int tries: 0
+        onRunningChanged: if (running) tries = 0
+        onTriggered: {
+            window.fitFolded()
+            if (++tries >= 3) stop()
+        }
+    }
+    function fitFolded() {
+        if (!folded) return
+        const w = Math.ceil(recorderPage.foldedWidth), h = Math.ceil(recorderPage.foldedHeight)
+        minimumWidth = 0; minimumHeight = 0
+        maximumWidth = 16777215; maximumHeight = 16777215
+        width = w; height = h
+        minimumWidth = w; maximumWidth = w
+        minimumHeight = h; maximumHeight = h
+    }
+    function unfold() {
+        if (!folded) return
+        minimumWidth = 0; minimumHeight = 0
+        maximumWidth = 16777215; maximumHeight = 16777215
+        flags = Qt.Window
+        folded = false
+        x = unfoldedPlace.x; y = unfoldedPlace.y
+        width = unfoldedPlace.width; height = unfoldedPlace.height
+        if (unfoldedMaximized) showMaximized()
+        else show()
+        unfoldTimer.restart()
+    }
+    // The same for the frame coming back: the place and size it had before folding.
+    Timer { id: unfoldTimer; interval: 150
+        onTriggered: if (!window.folded && !window.unfoldedMaximized) {
+            window.x = window.unfoldedPlace.x; window.y = window.unfoldedPlace.y
+            window.width = window.unfoldedPlace.width; window.height = window.unfoldedPlace.height
+        }
+    }
+    Timer {
+        // Once the Record tab has fitted itself (RecorderPage's own timer, 400 ms).
+        interval: 600
+        running: true
+        onTriggered: {
+            window.placed = true
+            window.sizedProject = project.filePath
+            if (recorderPage.collapsed) window.fold()
+        }
+    }
+
     Component.onCompleted: {
+        startSize = Qt.size(width, height)
+        const recordSize = sizeFor(0)
+        if (tabs.currentIndex === 0 && recordSize.width > 0 && visibility !== Window.Maximized) {
+            recorderPage.autoFit = false
+            applySize(recordSize)
+        } else if (tabs.currentIndex === 1) {
+            recorderPage.autoFit = sizeFor(0).width <= 0
+        }
         if (initialFiles.length === 1 && window.isProjectFile(initialFiles[0]))
             project.load(initialFiles[0])
         else if (initialFiles.length > 0)
@@ -1121,6 +1259,7 @@ ApplicationWindow {
     }
 
     header: Column {
+        visible: !window.folded
         // A crash report from an earlier run: say where it is, so it can go with a bug report. Nothing is sent.
         Rectangle {
             id: crashBanner
@@ -1226,6 +1365,7 @@ ApplicationWindow {
                 id: tabs
                 Layout.fillWidth: true
                 currentIndex: window.initialFiles.length > 0 ? 1 : 0
+                onCurrentIndexChanged: window.switchTabSize(currentIndex)
                 TabButton { text: qsTr("Record"); icon.source: Ui.icon("record"); icon.color: enabled ? Ui.recordColor : Ui.iconDisabledColor; ToolTip.visible: hovered; ToolTip.text: qsTr("Record the screen, microphones, computer sound and webcam") }
                 TabButton { text: qsTr("Preview"); icon.source: Ui.icon("preview"); icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor; ToolTip.visible: hovered; ToolTip.text: qsTr("Edit on the timeline, see the result and export it") }
             }
@@ -1293,6 +1433,29 @@ ApplicationWindow {
                             onToggled: Ui.setDeckTwoLines(checked)
                             ToolTip.visible: hovered
                             ToolTip.text: qsTr("Put the source buttons on a line of their own under the clock and the controls, for a narrower deck. Without this, the deck goes to two lines only when one would not fit across the screen")
+                        }
+                        Label { text: qsTr("Window size"); font.bold: true; Layout.topMargin: 8 }
+                        CheckBox {
+                            objectName: "rememberEditorSize"
+                            text: qsTr("Remember Preview/Editor Size")
+                            checked: Ui.settings.rememberEditorSize
+                            onToggled: {
+                                Ui.settings.rememberEditorSize = checked
+                                if (checked && tabs.currentIndex === 1) window.rememberTabSize(1)
+                            }
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Open the Preview tab at the size you last gave it, in any project. A project saved with a size of its own opens at that size")
+                        }
+                        CheckBox {
+                            objectName: "rememberRecordSize"
+                            text: qsTr("Remember Current Recording Panel Size")
+                            checked: Ui.settings.rememberRecordSize
+                            onToggled: {
+                                Ui.settings.rememberRecordSize = checked
+                                if (checked && tabs.currentIndex === 0) window.rememberTabSize(0)
+                            }
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Open the Record tab at the size it has now, the next time CanAwesome starts too. Without this, it fits what it shows")
                         }
                         Label { text: qsTr("Keys and controls"); font.bold: true; Layout.topMargin: 8 }
                         Button {
@@ -1408,10 +1571,15 @@ ApplicationWindow {
         currentIndex: tabs.currentIndex
 
         RecorderPage {
+            id: recorderPage
             objectName: "recorderPage"
+            onCollapsedChanged: if (window.placed) { if (collapsed) window.fold(); else window.unfold() }
+            onFoldedWidthChanged: if (window.folded) Qt.callLater(window.fitFolded)
+            onFoldedHeightChanged: if (window.folded) Qt.callLater(window.fitFolded)
             project: project
             cursorSeconds: preview.position
             onOpenInPreview: path => {
+                if (collapsed) collapsed = false
                 if (!project.hasMedia(path)) project.appendFile(path)
                 tabs.currentIndex = 1
             }

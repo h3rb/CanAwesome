@@ -147,6 +147,11 @@ public:
     QVariantList cursors() const;
     QVariantList captions() const;
     QVariantMap look() const;
+    // The window's size on the Preview tab, kept in the project file (Core: Project::editorWindow): {width,
+    // height}, or empty. Setting it neither marks the project modified nor makes an undo step; the next save
+    // keeps it.
+    Q_INVOKABLE QVariantMap editorWindow() const;
+    Q_INVOKABLE void setEditorWindow(int width, int height);
     // The teleprompter's settings kept in the project file (Core: Project::teleprompter). Setting them marks the
     // project modified but makes no undo step: moving a window is not an edit.
     Q_INVOKABLE QVariantMap teleprompter() const;

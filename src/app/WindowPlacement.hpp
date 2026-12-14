@@ -44,6 +44,8 @@ inline void trackWindowPlacement(QWindow* w)
         QSettings s;
         const Qt::WindowStates st = w->windowStates();
         if (st & Qt::WindowMinimized) return;
+        // Folded down to the Record strip: the place to keep is the one it unfolds to.
+        if (w->property("folded").toBool()) return;
         s.setValue(QStringLiteral("window/maximized"), static_cast<bool>(st & (Qt::WindowMaximized | Qt::WindowFullScreen)));
         if (!(st & (Qt::WindowMaximized | Qt::WindowFullScreen)) && w->isVisible()) s.setValue(QStringLiteral("window/geometry"), w->geometry());
     };
