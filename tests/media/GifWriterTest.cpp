@@ -91,7 +91,7 @@ Decoded decode(const fs::path& path)
     std::vector<std::uint32_t> global;
     const auto readTable = [&](int bits) {
         std::vector<std::uint32_t> t;
-        for (int i = 0; i < (1 << bits); ++i, at += 3) t.push_back((b[at] << 16) | (b[at + 1] << 8) | b[at + 2]);
+        for (int i = 0; i < (1 << bits); ++i, at += 3) t.push_back((std::uint32_t{b[at]} << 16) | (std::uint32_t{b[at + 1]} << 8) | b[at + 2]);
         return t;
     };
     if (flags & 0x80) {
