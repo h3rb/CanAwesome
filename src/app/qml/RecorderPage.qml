@@ -1307,6 +1307,10 @@ Pane {
                                               : live.kind === "system" ? qsTr("Computer audio") : live.title)
                                            : plan ? plan.name : ""
                                 on: live ? live.on !== false : plan ? page.startOff[plan.key] !== true : true
+                                levelDb: live && live.levelDb !== undefined ? live.levelDb : -120
+                                volume: live && live.volume !== undefined ? live.volume : 1
+                                adjustable: live !== null
+                                onVolumeMoved: v => rec.setTrackVolume(index, v)
                                 enabled: !rec.saving
                                 tip: rec.recording
                                      ? (on ? qsTr("%1 is recording. Click to switch it off") : qsTr("%1 is off. Click to switch it on again")).arg(name)
@@ -1411,8 +1415,16 @@ Pane {
         property string name
         property bool on: true
         property string tip
-        implicitWidth: Math.min(160, Math.max(72, chipLabel.implicitWidth + 16))
+        // Microphones and computer audio: a level meter and a volume slider inside the button, at its right.
+        readonly property bool audio: kind === "mic" || kind === "system"
+        property real levelDb: -120       // live meter, dBFS
+        property real volume: 1           // 0 silent, 1 as captured, 2 twice as loud
+        property bool adjustable: false   // the slider works while recording
+        signal volumeMoved(real value)
+        readonly property real meterRoom: audio ? 26 : 0
+        implicitWidth: Math.min(160 + meterRoom, Math.max(72, chipLabel.implicitWidth + 16) + meterRoom)
         implicitHeight: 52
+        rightPadding: meterRoom
         hoverEnabled: true
         ToolTip.visible: hovered
         ToolTip.delay: 400
@@ -1430,11 +1442,77 @@ Pane {
                 anchors.top: parent.top
                 anchors.right: parent.right
                 anchors.margins: 4
+                anchors.rightMargin: 4 + chip.meterRoom
                 icon.source: Ui.icon("camera")
                 icon.color: chip.on ? "#86efac" : "#71717a"
                 icon.width: 12
                 icon.height: 12
                 display: AbstractButton.IconOnly
+            }
+        }
+        // The meter, -60 to 0 dB: green, amber from -12 dB, red from -3 dB.
+        Rectangle {
+            visible: chip.audio
+            objectName: "chipMeter"
+            x: chip.width - chip.meterRoom + 2
+            y: 6
+            width: 5
+            height: chip.height - 12
+            radius: 2
+            color: "#27272a"
+            readonly property real fraction: Math.max(0, Math.min(1, (chip.levelDb + 60) / 60))
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: parent.height * parent.fraction
+                radius: 2
+                color: !chip.on ? "#52525b" : chip.levelDb > -3 ? "#ef4444" : chip.levelDb > -12 ? "#f5b942" : "#4ade80"
+            }
+        }
+        // The volume, from silent (bottom) to twice as loud (top); the mark is as captured.
+        Slider {
+            id: chipVolume
+            objectName: "chipVolume"
+            visible: chip.audio
+            orientation: Qt.Vertical
+            x: chip.width - chip.meterRoom + 9
+            y: 3
+            width: 14
+            height: chip.height - 6
+            padding: 3
+            from: 0
+            to: 2
+            stepSize: 0.05
+            value: chip.volume
+            enabled: chip.adjustable && chip.on && chip.enabled
+            onMoved: chip.volumeMoved(value)
+            background: Rectangle {
+                x: chipVolume.leftPadding + chipVolume.availableWidth / 2 - width / 2
+                y: chipVolume.topPadding
+                width: 3
+                height: chipVolume.availableHeight
+                radius: 1
+                color: "#3f3f46"
+                Rectangle { // as captured
+                    x: -2; y: parent.height / 2 - 1; width: 7; height: 2; color: "#71717a"
+                }
+            }
+            handle: Rectangle {
+                x: chipVolume.leftPadding + chipVolume.availableWidth / 2 - width / 2
+                y: chipVolume.topPadding + chipVolume.visualPosition * (chipVolume.availableHeight - height)
+                width: 10
+                height: 10
+                radius: 5
+                color: !chipVolume.enabled ? "#52525b" : chipVolume.value > 1.001 ? "#f5b942" : chipVolume.pressed ? "#ffffff" : "#e4e4e7"
+            }
+            hoverEnabled: true
+            ToolTip.visible: hovered || pressed
+            ToolTip.delay: 300
+            ToolTip.text: chip.adjustable ? qsTr("%1 volume: %2 %. Double-click to set it back to 100 %").arg(chip.name).arg(Math.round(value * 100))
+                                          : qsTr("%1 volume, once recording starts").arg(chip.name)
+            Accessible.name: qsTr("%1 volume").arg(chip.name)
+            TapHandler {
+                onDoubleTapped: if (chipVolume.enabled) { chipVolume.value = 1; chip.volumeMoved(1) }
             }
         }
         contentItem: ColumnLayout {

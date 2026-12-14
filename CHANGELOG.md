@@ -22,6 +22,7 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 - Right-click a clip on the timeline for Cut, Copy, Paste, Duplicate, Delete, Ripple delete, Split at playhead, Separate audio, Remove transitions and Properties, each one undo step. Properties shows what the clip is and where it sits, and takes a typed start and length. Right-click empty space on a track to paste there. Ctrl+X cuts the selected clip, and a copied or cut clip still pastes after the original is gone (`clip.get` and `clip.paste` for agents).
 
 ### Changed
+- Each microphone and computer audio button on the Record strip has a live level meter and a volume slider inside it, at its right: green, amber from -12 dB, red from -3 dB; the slider runs from silent to twice as loud, with a mark at as captured, and a double-click sets it back.
 - Stopping an instant replay that saved nothing keeps its last stretch as a replay, puts it on the timeline and opens it on the Preview tab, instead of losing the whole run.
 - In Instant Replay Mode the Record strip says so in blue, the Record button says **Start**, and the clapperboard, **Save Replay to Timeline**, sits beside it. Each press places the last stretch as **Save Replay will** says; recording goes on and the tab stays.
 - **Delay next** beside the replay length (5 seconds to start with) sets the least time between saved replays; the clapperboard is dimmed with the seconds left over it meanwhile, on the strip and the control deck. `record.save-replay` refuses until then.

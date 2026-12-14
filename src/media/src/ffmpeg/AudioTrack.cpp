@@ -13,6 +13,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <deque>
@@ -109,7 +110,9 @@ public:
     AudioTrackStats stats() const override
     {
         std::lock_guard lock(mutex_);
-        return stats_;
+        AudioTrackStats s = stats_;
+        s.levelDb = toDb(levelNow(std::chrono::steady_clock::now()));
+        return s;
     }
 
     // Called by the recording after capture stopped: write what is queued, pad to endNs, flush.
@@ -297,17 +300,22 @@ private:
                   "drift compensation");
         }
 
+        double packetPeak = 0;
         for (int i = 0; i < frames * in_.channels; ++i) {
             const double v = data[i];
-            peak_ = std::max(peak_, std::abs(v));
+            packetPeak = std::max(packetPeak, std::abs(v));
             sumSquares_ += v * v;
         }
+        peak_ = std::max(peak_, packetPeak);
         sumSquaresCount_ += static_cast<double>(frames) * in_.channels;
 
         const auto* in = reinterpret_cast<const std::uint8_t*>(data);
         convert(&in, frames);
         encodeFifo(false);
         std::lock_guard lock(mutex_);
+        const auto now = std::chrono::steady_clock::now();
+        level_ = std::max(levelNow(now), packetPeak);
+        levelAt_ = now;
         ++stats_.packets;
         // Live, so a level meter can show the device is hearing something while it records.
         stats_.peakDb = toDb(peak_);
@@ -410,6 +418,14 @@ private:
     double framesReceived_ = 0;
     bool driftBroken_ = false;
     double peak_ = 0;
+    // The live meter (under mutex_): the last peak, falling 20 dB a second from when it was set.
+    double level_ = 0;
+    std::chrono::steady_clock::time_point levelAt_{};
+    double levelNow(std::chrono::steady_clock::time_point now) const
+    {
+        const double s = std::chrono::duration<double>(now - levelAt_).count();
+        return s <= 0 ? level_ : level_ * std::pow(10.0, -s); // -20 dB per second
+    }
     double sumSquares_ = 0;
     double sumSquaresCount_ = 0;
     bool finished_ = false;

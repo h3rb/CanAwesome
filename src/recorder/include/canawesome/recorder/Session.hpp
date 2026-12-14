@@ -106,6 +106,7 @@ struct TrackStatus {
     std::string problem;        // webcam: why it stopped sending pictures mid-recording (the rest goes on)
     bool on = true;             // false: switched off with Session::setTrackOn
     double volume = 1;          // audio: the gain set with Session::setTrackVolume (1 as captured)
+    double levelDb = -120;      // audio: live meter, the latest peaks falling 20 dB a second
 };
 
 struct SessionStatus {
