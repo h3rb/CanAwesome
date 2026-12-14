@@ -320,7 +320,6 @@ Pane {
     // The teleprompter: its settings live in the project file (ProjectController.teleprompter); a project
     // without them starts from the preferred ones (Save as Preferred), else from the defaults.
     property var prompter: ({})
-    property var prompterDisplays: Teleprompter.displays()
     Settings {
         id: promptPrefs
         category: "teleprompter"
@@ -328,14 +327,16 @@ Pane {
     }
     function prompterDefaults() {
         const found = Teleprompter.prompterDisplay()
-        // A prompter's own screen: filled, mirrored for its glass. Else a window near the top of the main display.
-        return found >= 0 ? { display: found, fill: true, mirror: true, flip: false, speed: 4, fontSize: 56, follow: true }
-                          : { display: 0, fill: false, mirror: false, flip: false, speed: 4, fontSize: 56, follow: true }
+        // The first time, on a prompter's own screen (such as the Elgato Prompter): full screen there, mirrored for
+        // its glass. Else a window near the top of the main display.
+        return found >= 0 ? { display: found, fullScreen: true, mirror: true, flip: false, speed: 4, fontSize: 56, follow: true }
+                          : { fullScreen: false, mirror: false, flip: false, speed: 4, fontSize: 56, follow: true }
     }
     // Where the window is and how it reads: what Save as Preferred keeps (not the script).
     function prompterPlace() {
-        return { x: teleprompter.x, y: teleprompter.y, width: teleprompter.width, height: teleprompter.height,
-                 display: page.prompter.display || 0, fill: page.prompter.fill === true, mirror: page.prompter.mirror === true,
+        const place = teleprompter.windowedPlace()
+        return { x: place.x, y: place.y, width: place.width, height: place.height,
+                 fullScreen: teleprompter.fullScreen, mirror: page.prompter.mirror === true,
                  flip: page.prompter.flip === true, speed: teleprompter.speed, fontSize: teleprompter.fontSize,
                  follow: page.prompter.follow !== false }
     }
@@ -353,7 +354,6 @@ Pane {
             }
         }
         page.prompter = p
-        page.prompterDisplays = Teleprompter.displays()
         teleprompter.speed = p.speed || 4
         teleprompter.fontSize = p.fontSize || 56
         if (p.width > 0 && p.height > 0) {
@@ -381,8 +381,13 @@ Pane {
         script: page.prompter.script || ""
         mirror: page.prompter.mirror === true
         flip: page.prompter.flip === true
-        fill: page.prompter.fill === true
-        targetScreen: Qt.application.screens[Math.min(page.prompter.display || 0, Math.max(0, Qt.application.screens.length - 1))] || null
+        // Saved before F11 and the full-screen button: "fill" (a display picker's Fill it) means the same.
+        startFullScreen: page.prompter.fullScreen === true || page.prompter.fill === true
+        onSettingChanged: (key, value) => {
+            const change = {}
+            change[key] = value
+            page.setPrompter(change)
+        }
         onPlaceChanged: if (visible) page.setPrompter({ x: x, y: y, width: width, height: height })
         onSpeedChanged: if (page.prompter.speed !== speed) page.setPrompter({ speed: speed })
         onFontSizeChanged: if (page.prompter.fontSize !== fontSize) page.setPrompter({ fontSize: fontSize })
@@ -893,53 +898,13 @@ Pane {
                     }
                 }
 
-                Label { text: qsTr("Display") }
-                RowLayout {
-                    ComboBox {
-                        id: prompterDisplayBox
-                        objectName: "prompterDisplay"
-                        implicitWidth: 230
-                        textRole: "text"
-                        model: page.prompterDisplays.map(d => ({ text: (d.prompter ? qsTr("Prompter: ") : "") + (d.model !== "" ? d.model : d.name)
-                                                                         + "  " + d.width + "×" + d.height }))
-                        currentIndex: Math.min(Math.max(0, page.prompter.display !== undefined ? page.prompter.display : 0), count - 1)
-                        onActivated: page.setPrompter({ display: currentIndex })
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("The display the teleprompter goes on. A prompter that is a screen of its own (such as the Elgato Prompter) is picked when found; a glass prompter over a monitor, tablet or phone is that display")
-                    }
-                    CheckBox {
-                        objectName: "prompterFill"
-                        text: qsTr("Fill it")
-                        checked: page.prompter.fill === true
-                        onToggled: page.setPrompter({ fill: checked })
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Cover that whole display, as a prompter's own screen wants")
-                    }
-                    CheckBox {
-                        objectName: "prompterMirror"
-                        text: qsTr("Mirror")
-                        checked: page.prompter.mirror === true
-                        onToggled: page.setPrompter({ mirror: checked })
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Left to right, so the words read the right way round in a prompter's glass")
-                    }
-                    CheckBox {
-                        objectName: "prompterFlip"
-                        text: qsTr("Flip")
-                        checked: page.prompter.flip === true
-                        onToggled: page.setPrompter({ flip: checked })
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Upside down, for a glass that reflects a screen lying below it")
-                    }
-                }
-
                 Label { text: qsTr("Position") }
                 RowLayout {
                     Label {
                         text: qsTr("Kept with this project")
                         color: "#8b8b93"
                         ToolTip.visible: keptHover.hovered
-                        ToolTip.text: qsTr("Where the teleprompter sits, its display, speed, text size and mirroring are saved in the project file. A new project starts from the preferred ones")
+                        ToolTip.text: qsTr("Where the teleprompter sits, whether it is full screen, its speed, text size and mirroring are saved in the project file. A new project starts from the preferred ones")
                         HoverHandler { id: keptHover }
                     }
                     Button {
