@@ -14,10 +14,12 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QDir>
+#include <QFileInfo>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QUrl>
 
+#include <algorithm>
 #include <exception>
 
 namespace canawesome::app {
@@ -160,6 +162,7 @@ bool RecorderController::start(const QVariantMap& config)
     replayLength_ = replaySeconds;
     replaysSaved_ = 0;
     lastReplayAt_ = 0;
+    replayReadyAt_ = 0;
     lastReplayTrigger_.clear();
     emit replaySavingChanged();
     paused_ = false;
@@ -179,6 +182,16 @@ bool RecorderController::start(const QVariantMap& config)
     return true;
 }
 
+// "Replay <date time>.<format>" in the output folder, with " 2", " 3"... when saves come within a second.
+static QString newReplayPath(const QString& folder, const QString& format)
+{
+    QDir().mkpath(folder);
+    const QString stem = QStringLiteral("Replay %1").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH-mm-ss")));
+    QString path = QDir(folder).filePath(QStringLiteral("%1.%2").arg(stem, format));
+    for (int n = 2; QFileInfo::exists(path); ++n) path = QDir(folder).filePath(QStringLiteral("%1 %2.%3").arg(stem).arg(n).arg(format));
+    return path;
+}
+
 void RecorderController::stop()
 {
     if (!recording_ || saving_) return;
@@ -186,10 +199,28 @@ void RecorderController::stop()
     poll();
     saving_ = true;
     emit recordingChanged();
-    setMessage(replay_ ? tr("Stopping instant replay…") : tr("Saving %1…").arg(QDir::toNativeSeparators(lastFile_)));
+    // An instant replay that saved nothing would otherwise throw its whole run away on Stop, which is easy to
+    // do by accident when Instant Replay Mode was left ticked from an earlier run: keep its last stretch.
+    stopReplayPath_.clear();
+    stopReplaySeconds_ = 0;
+    stopReplayError_.clear();
+    if (replay_ && replaysSaved_ == 0 && !savingReplay_) stopReplayPath_ = newReplayPath(outputFolder_, replayFormat_);
+    setMessage(!stopReplayPath_.isEmpty() ? tr("Saving the last %1 s to %2…").arg(qRound(replayLength_)).arg(QDir::toNativeSeparators(stopReplayPath_))
+               : replay_                  ? tr("Stopping instant replay…")
+                                          : tr("Saving %1…").arg(QDir::toNativeSeparators(lastFile_)));
     // Draining the encoders takes up to a second or so; the window keeps drawing meanwhile.
     recorder::Session* session = session_.get();
-    stopper_ = std::thread([this, session] {
+    // A replay still being saved is joined first, so the session is not stopped under it.
+    if (replaySaver_.joinable()) replaySaver_.join();
+    const QString replayPath = stopReplayPath_;
+    stopper_ = std::thread([this, session, replayPath] {
+        if (!replayPath.isEmpty()) {
+            try {
+                stopReplaySeconds_ = session->saveReplay(QDir::toNativeSeparators(replayPath).toStdString());
+            } catch (const std::exception& e) {
+                stopReplayError_ = QString::fromUtf8(e.what());
+            }
+        }
         session->stop();
         QMetaObject::invokeMethod(this, &RecorderController::finishStop, Qt::QueuedConnection);
     });
@@ -205,7 +236,24 @@ void RecorderController::finishStop()
     const bool wasReplay = replay_;
     replay_ = false;
     if (wasReplay) {
-        if (!failed && !savingReplay_) setMessage(tr("Instant replay stopped"));
+        const QString kept = stopReplayPath_;
+        stopReplayPath_.clear();
+        if (!kept.isEmpty() && stopReplayError_.isEmpty() && stopReplaySeconds_ > 0) {
+            lastFile_ = kept;
+            emit lastFileChanged();
+            ++replaysSaved_;
+            lastReplayAt_ = QDateTime::currentMSecsSinceEpoch();
+            lastReplayTrigger_ = QStringLiteral("stop");
+            emit replaySavingChanged();
+            setMessage(tr("Instant replay stopped; kept the last %1 s in %2").arg(stopReplaySeconds_, 0, 'f', 1).arg(QDir::toNativeSeparators(kept)));
+            emit recordingChanged();
+            emit recordingFinished(kept);
+            return;
+        }
+        if (!kept.isEmpty() && !stopReplayError_.isEmpty())
+            setMessage(tr("Instant replay stopped; could not keep its last stretch: %1").arg(stopReplayError_));
+        else if (!failed && !savingReplay_)
+            setMessage(tr("Instant replay stopped"));
         emit recordingChanged();
         return;
     }
@@ -214,14 +262,26 @@ void RecorderController::finishStop()
     if (!failed && !lastFile_.isEmpty()) emit recordingFinished(lastFile_);
 }
 
+void RecorderController::setReplayDelay(double seconds)
+{
+    seconds = std::clamp(seconds, 0.0, 3600.0);
+    if (seconds == replayDelay_) return;
+    replayDelay_ = seconds;
+    emit replayDelayChanged();
+}
+
 bool RecorderController::saveReplay(const QString& trigger)
 {
     if (!recording_ || saving_ || !replay_ || savingReplay_ || !session_) return false;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now < replayReadyAt_) {
+        setMessage(tr("The next replay can be saved in %1 s").arg((replayReadyAt_ - now + 999) / 1000));
+        return false;
+    }
+    replayReadyAt_ = now + qRound64(replayDelay_ * 1000);
     pendingTrigger_ = trigger.isEmpty() ? QStringLiteral("button") : trigger;
     if (replaySaver_.joinable()) replaySaver_.join();
-    QDir().mkpath(outputFolder_);
-    const QString path = QDir(outputFolder_).filePath(
-        QStringLiteral("Replay %1.%2").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH-mm-ss")), replayFormat_));
+    const QString path = newReplayPath(outputFolder_, replayFormat_);
     savingReplay_ = true;
     emit replaySavingChanged();
     setMessage(tr("Saving the replay to %1…").arg(QDir::toNativeSeparators(path)));
@@ -369,7 +429,9 @@ void RecorderController::setProject(ProjectController* project)
              core::Json::parse(R"({"type":"object","additionalProperties":false})"), false},
             [this](const core::Json&) {
                 if (!replay_) throw std::runtime_error("not recording an instant replay");
-                if (!saveReplay(QStringLiteral("command"))) throw std::runtime_error("a replay is still being saved");
+                if (!saveReplay(QStringLiteral("command")))
+                    throw std::runtime_error(savingReplay_ ? "a replay is still being saved"
+                                                           : "too soon after the last replay (replayDelay seconds apart)");
                 core::CommandResult r;
                 r.value = {{"saving", true}};
                 return r;

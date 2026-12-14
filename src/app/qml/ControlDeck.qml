@@ -82,6 +82,12 @@ Window {
     // Seconds since the last replay was saved, ticking while the deck shows.
     property real now: Date.now()
     Timer { interval: 1000; repeat: true; running: deck.visible && deck.recorder.replay; onTriggered: deck.now = Date.now() }
+    // Seconds until Delay next lets the clapperboard save again; 0 when it can.
+    readonly property int replayWait: deck.recorder.replay ? Math.max(0, Math.ceil((deck.recorder.replayReadyAt - deck.now) / 1000)) : 0
+    Connections {
+        target: deck.recorder
+        function onReplaySavingChanged() { deck.now = Date.now() }
+    }
     readonly property real sinceSave: deck.recorder.lastReplayAt > 0 ? Math.max(0, (deck.now - deck.recorder.lastReplayAt) / 1000) : -1
 
     function ago(seconds) {
@@ -91,7 +97,7 @@ Window {
     }
 
     function triggerName(t) {
-        return t === "hotkey" ? qsTr("by Ctrl+Shift+F9") : t === "command" ? qsTr("by an agent or script")
+        return t === "stop" ? qsTr("on Stop") : t === "hotkey" ? qsTr("by Ctrl+Shift+F9") : t === "command" ? qsTr("by an agent or script")
              : t === "deck" ? qsTr("from this deck") : qsTr("by the Save Replay button")
     }
 
@@ -350,8 +356,8 @@ Window {
                     visible: deck.recorder.replay
                     iconName: "clapperboard"
                     iconTint: "#60a5fa"
-                    text: deck.recorder.savingReplay ? qsTr("Saving…") : qsTr("Save Replay")
-                    enabled: deck.recorder.replay && !deck.recorder.savingReplay && !deck.recorder.saving
+                    text: deck.recorder.savingReplay ? qsTr("Saving…") : deck.replayWait > 0 ? qsTr("Next in %1 s").arg(deck.replayWait) : qsTr("Save Replay")
+                    enabled: deck.recorder.replay && !deck.recorder.savingReplay && !deck.recorder.saving && deck.replayWait === 0
                     tip: qsTr("Save the last %1 s as a recording of its own and put it on the timeline. Recording goes on").arg(Math.round(deck.recorder.replayLength))
                     onClicked: deck.recorder.saveReplay("deck")
                 }
@@ -425,7 +431,7 @@ Window {
                     iconTint: "#ef4444"
                     text: qsTr("Stop")
                     enabled: deck.recorder.recording && !deck.recorder.saving
-                    tip: qsTr("Stop keeping the replay. What was not saved is gone")
+                    tip: qsTr("Stop keeping the replay. If none was saved yet, the last stretch is kept as one; the rest is gone")
                     onClicked: deck.stopRequested()
                 }
 
