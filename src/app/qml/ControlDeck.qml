@@ -92,7 +92,7 @@ Window {
 
     function triggerName(t) {
         return t === "hotkey" ? qsTr("by Ctrl+Shift+F9") : t === "command" ? qsTr("by an agent or script")
-             : t === "deck" ? qsTr("from this deck") : qsTr("by the Save replay button")
+             : t === "deck" ? qsTr("from this deck") : qsTr("by the Save Replay button")
     }
 
     function kindIcon(kind) {
@@ -350,7 +350,7 @@ Window {
                     visible: deck.recorder.replay
                     iconName: "clapperboard"
                     iconTint: "#60a5fa"
-                    text: deck.recorder.savingReplay ? qsTr("Saving…") : qsTr("Save replay")
+                    text: deck.recorder.savingReplay ? qsTr("Saving…") : qsTr("Save Replay")
                     enabled: deck.recorder.replay && !deck.recorder.savingReplay && !deck.recorder.saving
                     tip: qsTr("Save the last %1 s as a recording of its own and put it on the timeline. Recording goes on").arg(Math.round(deck.recorder.replayLength))
                     onClicked: deck.recorder.saveReplay("deck")
@@ -379,7 +379,7 @@ Window {
                         Repeater {
                             model: [
                                 { key: "deck", text: qsTr("Click"), ready: true,
-                                  tip: qsTr("The clapperboard on this deck, or Save replay on the Record tab") },
+                                  tip: qsTr("The clapperboard on this deck, or Save Replay on the Record tab") },
                                 { key: "hotkey", text: "Ctrl+Shift+F9", ready: deck.replayHotkeyReady,
                                   tip: deck.replayHotkeyReady ? qsTr("Ctrl+Shift+F9 saves the replay from any app")
                                                               : qsTr("Another app holds Ctrl+Shift+F9, so it works only while CanAwesome has focus") },

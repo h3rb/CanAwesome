@@ -147,6 +147,10 @@ public:
     QVariantList cursors() const;
     QVariantList captions() const;
     QVariantMap look() const;
+    // The teleprompter's settings kept in the project file (Core: Project::teleprompter). Setting them marks the
+    // project modified but makes no undo step: moving a window is not an edit.
+    Q_INVOKABLE QVariantMap teleprompter() const;
+    Q_INVOKABLE void setTeleprompter(const QVariantMap& settings);
     QVariantMap canvas() const;
     QVariantList markers() const;
     double duration() const;

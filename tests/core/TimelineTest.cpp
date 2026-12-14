@@ -1601,3 +1601,18 @@ TEST_CASE("cutting or putting in time keeps pinned halves apart", "[core][timeli
     bus.execute("track.close-gaps", {{"track", v}});
     for (std::size_t i = 0; i < 3; ++i) CHECK(p.tracks[0].clips[i].start == p.tracks[1].clips[i].start);
 }
+
+TEST_CASE("the teleprompter's settings are saved with the project and undo leaves them", "[core][timeline][teleprompter]")
+{
+    Project p;
+    CommandBus bus;
+    addTimelineCommands(bus, p);
+    CHECK(p.toJson().contains("teleprompter") == false);
+    bus.execute("track.add", {{"name", "Screen"}});
+    p.teleprompter = {{"x", 120}, {"y", 40}, {"mirror", true}, {"script", "Hello"}};
+    bus.undo();
+    CHECK(p.tracks.empty());
+    CHECK(p.teleprompter["x"] == 120); // where the window was moved stays
+    const Project back = Project::fromJson(p.toJson());
+    CHECK(back.teleprompter == p.teleprompter);
+}
