@@ -38,3 +38,4 @@ Numbered, never renumbered. Superseded decisions stay, marked as such.
 | [[decisions/0032 Sidebar and modifiers\|0032]] | Sidebar and modifiers | Accepted |
 | [[decisions/0033 The name CanAwesome\|0033]] | The name CanAwesome | Accepted |
 | [[decisions/0034 Control surfaces and MIDI\|0034]] | Control surfaces and MIDI | Proposed |
+| [[decisions/0035 Teleprompter\|0035]] | Teleprompter | Accepted |

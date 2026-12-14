@@ -5,6 +5,7 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 ## [Unreleased]
 
 ### Added
+- The Record tab's count down can be 1 to 10 seconds, and a toggle at the Record strip's top right folds the rest of the window away.
 - More ways to make an animation: GIF export now has a colour count (2 to 256), a palette per frame, one for the whole GIF or grays, five kinds of dithering, how many times it plays, frame rates from 5 to 50 fps and sizes from 320 px to full size. Pixels that did not change are left out, so each frame stores only what moved, with a threshold for what counts as a change, and frames that change nothing are merged. **Estimate** works out the file size before you export. Animated PNG and animated WebP join GIF in the Export dialog, and every export's message says how big the file came out. Agents get `animated` and `animation` on `export.start`.
 - **When I stop** on the Record tab is a choice: add the recording to the end of the timeline (the default) or the beginning, save it to the Collected Media only, or insert it at the cursor frame.
 - A volume slider for each microphone and computer audio on the control deck, from silent to twice as loud (`record.volume` for agents).
