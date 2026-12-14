@@ -69,7 +69,7 @@ The **Preview** tab has, from the top: the toolbar, the picture, the **inspector
 - Zoom the **canvas view** with the mouse wheel over the picture, or the **−** and **+** buttons at its bottom right (Ctrl+Shift+= and Ctrl+Shift+-), from 10% to 800%. Zoomed out, you see the pasteboard around the frame: callouts, pictures and clips can wait there, dimmed, and are not exported until they move onto the frame. Drag off the frame or with the middle button to move the view; click the percentage (Ctrl+Shift+1) to fit the frame again. This changes only what you see, never the video.
 - **Frame** in the toolbar sets the project's size: HD, 720p, 1440p, 4K, vertical 9:16, square, 4:5, ultrawide, or a custom size. Export makes that size by default. A frame of another shape than 16:9 is that shape taken out of the canvas (**Custom size…** also sets where); the rest of the canvas is pasteboard, dimmed and not exported, and guides follow the frame.
 
-Press **F1** (or **Shortcuts**) for every keyboard shortcut. Every button and box says what it does when you hover over it.
+Press **F1** (or **Shortcuts**) for every keyboard shortcut. Any of them can be changed: **Change keys…** in that list, or in Preferences, then pick what to change, press **Learn** and press the new key. A key that already did something else moves to the new job, and the page says which. **Export…** saves your keys to a file to share; **Reset all** brings back the built-in ones. Every button and box says what it does when you hover over it.
 
 **Preferences** (top right) sets how buttons look: **Icon and label**, or **Icon only**, which fits the toolbar in one row. Buttons that show a state, such as **Agents: on**, **Loop ✓** and **Media (3)…**, keep their label either way.
 

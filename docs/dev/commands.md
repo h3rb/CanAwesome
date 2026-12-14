@@ -231,6 +231,18 @@ The saved form is `Project::toJson()` (`"format": "canawesome-project/0"`). `Pro
 | `editor.select` | `clip` (an id; empty or left out: none) | `{}`: selects the clip as a click on the timeline does, so the inspector shows its settings; not undoable |
 | `preview.view` | any of `scale` (0.1 to 8; 1 fits the frame), `x`, `y` (the canvas point at the middle), `fit` | `{scale, x, y, canvasRect, frameRect}`: the editor's view only (rects in preview pixels); not undoable, not saved |
 
+## Actions and keys
+
+The app's own actions (play, step a frame, jump to an edit, mark in and out, split at the playhead, nudge, open a dialog...) are listed by `ControlsController` (`src/app/ControlsController.cpp`), each with the keys bound to it. Main.qml's keyboard shortcuts take their keys from it and run `window.runAction(name)`, so a key, the agent socket and, later, MIDI and other controllers all do the same thing. The person changes keys on the Controls page (Preferences → Change keys…, or Change keys… in the F1 list); the changes are kept in `<data>/controls/keyboard.json` (`canawesome-controls/1`) as overrides of the built-in keys, so keys added in later versions still arrive. Profiles, contexts, layers and context tokens are in `core/Controls.hpp`. Design: [controls.md](controls.md).
+
+| Command | Params | Returns |
+|---|---|---|
+| `actions.list` | none | `{actions: [{name, label, group, kind, keys}]}` |
+| `action.run` | `name` (an app action, or any bus command), `params` (`{}`) | `{ran}` for an app action, else what the command returns. In params, `"$playhead"`, `"$selection"`, `"$in"` and `"$out"` are filled in with the playhead's time, the selected clip, and the marked part's start and end; refused when there is none |
+| `controls.profile` | none | the keyboard profile in use (`{format, id, name, device, bindings: [{control, action}]}`) and `conflicts: [{control, actions}]` |
+| `controls.bind` | `action`, then `keys` (the whole list; `[]` for none) or `reset: true` | `{action, keys}`. A key taken from another action is removed there. Saved at once |
+| `controls.simulate` | `control` (a key's text, such as `Ctrl+M`), `gesture` (`press`) | `{action, result}`, or `{action: null}` when nothing is bound. Runs it as the key would, without the Edit tab check the key has |
+
 ## Agent socket
 
 Local programs and AI agents can drive a running app through the same bus. It's off by default. Switch it on with the "Agents" button in the Preview toolbar (remembered) or with `canawesome --agent` (this run only, and the app prints `agent: Listening on …` to stderr). The app then listens on the local socket `canawesome-agent`: a named pipe on Windows, a Unix socket in the temp folder elsewhere. Only the signed-in user's processes can connect. If another CanAwesome already answers on that name, the second one doesn't listen and says so. Why: [decision 0019](../../2nd/decisions/0019%20Agent%20socket.md).

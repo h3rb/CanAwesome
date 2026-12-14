@@ -14,6 +14,7 @@
 #include <QQuickWindow>
 #include <QStyleHints>
 #include <QTimer>
+#include <qpa/qwindowsysteminterface.h>
 
 #include <cmath>
 #include <cstdio>
@@ -381,6 +382,44 @@ void startStripTest(QQuickWindow* window, const QString& grabFile)
         QObject* list = rootObject->findChild<QObject*>(QStringLiteral("shortcutsDialog"));
         check("Shortcuts lists the keys", list != nullptr && list->property("visible").toBool() && list->property("count").toInt() >= 20);
         if (list != nullptr) QMetaObject::invokeMethod(list, "close");
+    });
+    // Keys run app actions: F1 pressed opens the list, F1 run as a control through the bus does too, and a
+    // new key for the Controls page (which has none built in) opens it when pressed, then goes again.
+    const auto press = [w](Qt::Key key, Qt::KeyboardModifiers mods) {
+        QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(w, QEvent::KeyPress, key, mods);
+        QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(w, QEvent::KeyRelease, key, mods);
+    };
+    steps->push_back([=] { press(Qt::Key_F1, Qt::NoModifier); });
+    steps->push_back([=] {
+        QObject* list = rootObject->findChild<QObject*>(QStringLiteral("shortcutsDialog"));
+        check("pressing F1 opens the shortcuts", list != nullptr && list->property("visible").toBool());
+        if (list != nullptr) QMetaObject::invokeMethod(list, "close");
+    });
+    steps->push_back([=] {
+        const QVariantMap r = project->run(QStringLiteral("controls.simulate"), {{QStringLiteral("control"), QStringLiteral("F1")}}).toMap();
+        QObject* list = rootObject->findChild<QObject*>(QStringLiteral("shortcutsDialog"));
+        check("F1 run as a control opens the shortcuts", r.value(QStringLiteral("action")).toString() == QStringLiteral("ui.shortcuts") &&
+                                                             list != nullptr && list->property("visible").toBool());
+        if (list != nullptr) QMetaObject::invokeMethod(list, "close");
+        const QVariantMap k = project->run(QStringLiteral("controls.bind"), {{QStringLiteral("action"), QStringLiteral("ui.controls")},
+                                                                             {QStringLiteral("keys"), QStringList{QStringLiteral("Ctrl+Alt+K")}}}).toMap();
+        check("controls.bind gives the Controls page a key", k.value(QStringLiteral("keys")).toStringList() == QStringList{QStringLiteral("Ctrl+Alt+K")});
+    });
+    steps->push_back([=] { press(Qt::Key_K, Qt::ControlModifier | Qt::AltModifier); });
+    steps->push_back([=] {
+        QObject* page = rootObject->findChild<QObject*>(QStringLiteral("controlsDialog"));
+        check("the new key opens the Controls page", page != nullptr && page->property("visible").toBool());
+        if (!grabFile.isEmpty()) {
+            QString controlsFile = grabFile;
+            controlsFile.insert(controlsFile.lastIndexOf(QLatin1Char('.')), QStringLiteral("-controls"));
+            w->grabWindow().save(controlsFile);
+        }
+        if (page != nullptr) QMetaObject::invokeMethod(page, "close");
+        const QVariantMap r = project->run(QStringLiteral("controls.bind"), {{QStringLiteral("action"), QStringLiteral("ui.controls")},
+                                                                             {QStringLiteral("reset"), true}}).toMap();
+        check("reset takes the new key away", r.value(QStringLiteral("keys")).toList().isEmpty());
+        const QVariantMap actions = project->run(QStringLiteral("actions.list")).toMap();
+        check("actions.list lists the app's actions", actions.value(QStringLiteral("actions")).toList().size() >= 50);
     });
     // About shows the licenses embedded in the build.
     steps->push_back([=] {
