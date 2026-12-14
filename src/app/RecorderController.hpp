@@ -44,6 +44,10 @@ class RecorderController : public QObject {
     Q_PROPERTY(int replaysSaved READ replaysSaved NOTIFY replaySavingChanged)
     Q_PROPERTY(qint64 lastReplayAt READ lastReplayAt NOTIFY replaySavingChanged)
     Q_PROPERTY(QString lastReplayTrigger READ lastReplayTrigger NOTIFY replaySavingChanged)
+    // Instant replay: the least seconds between one save and the next ("Delay next" on the Record tab), and
+    // when the next may start (ms since the epoch; 0 or past: now). saveReplay() refuses until then.
+    Q_PROPERTY(double replayDelay READ replayDelay WRITE setReplayDelay NOTIFY replayDelayChanged)
+    Q_PROPERTY(qint64 replayReadyAt READ replayReadyAt NOTIFY replaySavingChanged)
     // Held still by pause(): nothing goes in the file until resume().
     Q_PROPERTY(bool paused READ paused NOTIFY statusChanged)
     Q_PROPERTY(double seconds READ seconds NOTIFY statusChanged)
@@ -75,6 +79,9 @@ public:
     int replaysSaved() const { return replaysSaved_; }
     qint64 lastReplayAt() const { return lastReplayAt_; }
     QString lastReplayTrigger() const { return lastReplayTrigger_; }
+    double replayDelay() const { return replayDelay_; }
+    void setReplayDelay(double seconds);
+    qint64 replayReadyAt() const { return replayReadyAt_; }
     bool paused() const { return paused_; }
     double seconds() const { return seconds_; }
     QVariantList tracks() const { return tracks_; }
@@ -97,7 +104,8 @@ public:
     Q_INVOKABLE void stop();
     // Instant replay: writes the last seconds to "Replay <date time>" in the output folder, off the GUI
     // thread; recording goes on. recordingFinished fires with the file. False when not in replay mode or a
-    // save is still running. `trigger` says what asked for it, for lastReplayTrigger.
+    // save is still running or replayDelay has not passed since the last one. `trigger` says what asked
+    // for it, for lastReplayTrigger ("stop" when Stop kept the last stretch of a run that saved none).
     Q_INVOKABLE bool saveReplay(const QString& trigger = QString());
     // Holds the recording still and goes on again; the file plays straight through the pause. Not in
     // instant replay. False when there is nothing to pause or resume.
@@ -123,6 +131,7 @@ signals:
     void unfinishedChanged();
     void markersChanged();
     void replaySavingChanged();
+    void replayDelayChanged();
     void projectChanged();
     // A recording was closed without an error; `path` is the finished file.
     void recordingFinished(const QString& path);
@@ -148,6 +157,8 @@ private:
     double replayLength_ = 0;
     int replaysSaved_ = 0;
     qint64 lastReplayAt_ = 0;
+    double replayDelay_ = 5;
+    qint64 replayReadyAt_ = 0;
     QString lastReplayTrigger_;
     QString pendingTrigger_;
     bool paused_ = false;

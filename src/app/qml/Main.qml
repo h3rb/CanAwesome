@@ -1363,6 +1363,7 @@ ApplicationWindow {
             spacing: 0
             TabBar {
                 id: tabs
+                objectName: "mainTabs"
                 Layout.fillWidth: true
                 currentIndex: window.initialFiles.length > 0 ? 1 : 0
                 onCurrentIndexChanged: window.switchTabSize(currentIndex)

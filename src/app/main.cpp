@@ -24,6 +24,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QDateTime>
 #include <QFileInfo>
 #include <QElapsedTimer>
 #include <QScreen>
@@ -746,6 +747,11 @@ int main(int argc, char* argv[])
             {800, [grab] { return grab("deck-replay.png"); }},
             {2500, [project, say] { return say("record.save-replay", project->run(QStringLiteral("record.save-replay")).isValid()); }},
             {3000, [grab, rec, say] { return say("replay saved by command", rec->replaysSaved() == 1 && rec->lastReplayTrigger() == QStringLiteral("command")) && grab("deck-replay-saved.png"); }},
+            {100, [rec, say] {
+                 // Delay next (5 s by default) holds the clapperboard after a save.
+                 return say("Delay next refuses a save right after one", rec->replayDelay() >= 4 && !rec->saveReplay(QStringLiteral("deck"))
+                                                                          && rec->replayReadyAt() > QDateTime::currentMSecsSinceEpoch());
+             }},
             {100, [project, say] { return say("record.stop replay", project->run(QStringLiteral("record.stop")).isValid()); }},
             {2500, [stopped, rec, say] {
                  return say("replay closed", stopped()) && say("Stop after a save adds no second replay", rec->replaysSaved() == 1);
@@ -757,13 +763,37 @@ int main(int argc, char* argv[])
                  rec->setProperty("clipsBeforeStop", clips);
                  return say("record.stop replay with none saved", project->run(QStringLiteral("record.stop")).isValid());
              }},
-            {3000, [stopped, rec, project, say] {
+            {3000, [stopped, rec, project, main, say] {
                  const QString kept = rec->lastFile();
                  return say("replay closed", stopped())
                         && say("Stop kept the last stretch", rec->replaysSaved() == 1 && rec->lastReplayTrigger() == QStringLiteral("stop")
                                                                  && QFileInfo(kept).fileName().startsWith(QStringLiteral("Replay ")) && QFileInfo(kept).size() > 0)
                         && say("and placed it", project->hasMedia(kept)
-                                                    && project->clips().size() > rec->property("clipsBeforeStop").toLongLong());
+                                                    && project->clips().size() > rec->property("clipsBeforeStop").toLongLong())
+                        && say("the window is back on the Preview tab", main->isVisible() && main->findChild<QObject*>(QStringLiteral("mainTabs")) != nullptr
+                                                                            && main->findChild<QObject*>(QStringLiteral("mainTabs"))->property("currentIndex").toInt() == 1);
+             }},
+            // The Record strip in Instant Replay Mode: Start with the clapperboard beside it, then the clapperboard
+            // dimmed under the Delay next count after a save.
+            {500, [page, main, say] {
+                 QObject* box = page->findChild<QObject*>(QStringLiteral("replayBox"));
+                 QObject* clapper = page->findChild<QObject*>(QStringLiteral("saveReplayButton"));
+                 if (box != nullptr) box->setProperty("checked", true);
+                 if (QObject* tabs = main->findChild<QObject*>(QStringLiteral("mainTabs"))) tabs->setProperty("currentIndex", 0);
+                 return say("the clapperboard shows beside Start", box != nullptr && clapper != nullptr && clapper->property("visible").toBool());
+             }},
+            {800, [grabMain] { return grabMain("strip-replay-idle.png"); }},
+            {100, [start, say] { return say("record.start replay on the strip", start(15)); }},
+            {2500, [rec, say] { return say("the clapperboard saves", rec->saveReplay(QStringLiteral("button"))); }},
+            {1200, [page, grabMain, say] {
+                 QObject* wait = page->findChild<QObject*>(QStringLiteral("replayWait"));
+                 return say("the seconds left show over it", wait != nullptr && wait->property("visible").toBool()) && grabMain("strip-replay-wait.png");
+             }},
+            {100, [rec, say] { rec->stop(); return say("stopped", true); }},
+            {3000, [stopped, rec, page, say] {
+                 QObject* box = page->findChild<QObject*>(QStringLiteral("replayBox"));
+                 if (box != nullptr) box->setProperty("checked", false);
+                 return say("closed", stopped()) && say("a saved replay means Stop keeps no other", rec->lastReplayTrigger() == QStringLiteral("button"));
              }},
         });
         auto next = std::make_shared<std::function<void(std::size_t)>>();

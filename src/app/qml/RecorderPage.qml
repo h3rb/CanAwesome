@@ -26,10 +26,20 @@ Pane {
         id: rec
         objectName: "recorder"
         project: page.project
+        replayDelay: replayDelayBox.value
         onRecordingFinished: path => {
+            // Stop in instant replay with no replay saved kept the last stretch: it goes on the timeline (even
+            // when Save Replay will says Collected Media) and opens on the Preview tab, as a recording would.
+            // A replay saved while recording goes on is placed as Save Replay will says, and the tab stays.
+            const keptOnStop = rec.lastReplayTrigger === "stop" && path === rec.lastFile
+            const where = keptOnStop && whenStoppedBox.currentValue === "media" ? "end" : whenStoppedBox.currentValue
             if (page.project !== null && !page.project.hasMedia(path))
-                page.project.placeRecording(path, whenStoppedBox.currentValue, page.cursorSeconds)
-            if (page.editAfterStop && !rec.replay) {
+                page.project.placeRecording(path, where, page.cursorSeconds)
+            if (keptOnStop) {
+                page.editAfterStop = false
+                page.showWindow()
+                page.openInPreview(path)
+            } else if (page.editAfterStop && !rec.replay) {
                 page.editAfterStop = false
                 page.showWindow()
                 page.openInPreview(path)
@@ -125,6 +135,7 @@ Pane {
         property alias format: formatBox.currentIndex
         property alias replay: replayBox.checked
         property alias replayLength: replayLength.currentIndex
+        property alias replayDelay: replayDelayBox.value
         property string source: "display"
         // Microphone ids, comma-separated; empty until the first recording, when the default microphone is used.
         property string microphones: ""
@@ -430,6 +441,19 @@ Pane {
             page.pendingConfig = null
             if (config) page.begin(config)
         }
+    }
+
+    // The clock the clapperboard's Delay next count down reads, ticking only while an instant replay runs.
+    property real replayNow: Date.now()
+    Timer {
+        interval: 200
+        repeat: true
+        running: rec.replay && rec.replayReadyAt > page.replayNow
+        onTriggered: page.replayNow = Date.now()
+    }
+    Connections {
+        target: rec
+        function onReplaySavingChanged() { page.replayNow = Date.now() }
     }
 
     function showWindow() {
@@ -747,8 +771,23 @@ Pane {
                         model: [{ text: qsTr("15 seconds"), value: 15 }, { text: qsTr("30 seconds"), value: 30 },
                                 { text: qsTr("1 minute"), value: 60 }, { text: qsTr("2 minutes"), value: 120 }]
                         currentIndex: 1
-                        implicitWidth: 140
+                        implicitWidth: 110
                     }
+                    Label { text: qsTr("Delay next"); enabled: replayBox.checked }
+                    SpinBox {
+                        id: replayDelayBox
+                        objectName: "replayDelay"
+                        enabled: replayBox.checked
+                        from: 0
+                        to: 600
+                        value: 5
+                        editable: true
+                        implicitWidth: 100
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 400
+                        ToolTip.text: qsTr("The least seconds between one saved replay and the next: the arrows or the arrow keys change it a second at a time, or type a number")
+                    }
+                    Label { text: qsTr("s"); color: "#8b8b93"; enabled: replayBox.checked }
                 }
 
                 Label { text: qsTr("While recording") }
@@ -1130,7 +1169,7 @@ Pane {
                                                                     : qsTr("Ctrl+Shift+F9 saves the replay"))
                               // Idle in Instant Replay Mode the strip says so, in the deck's replay blue: the folded strip
                               // hides the tick box, and Record then keeps only the last stretch.
-                              : replayBox.checked ? qsTr("Instant Replay Mode: Record keeps only the last %1").arg(replayLength.currentText)
+                              : replayBox.checked ? qsTr("Instant Replay Mode: Start keeps only the last %1").arg(replayLength.currentText)
                                          : hotkey.registered ? qsTr("Ctrl+Shift+R from any app") : qsTr("Ctrl+Shift+R")
                         objectName: "stripHint"
                         color: !rec.recording && replayBox.checked ? "#60a5fa" : "#8b8b93"
@@ -1140,20 +1179,58 @@ Pane {
                         spacing: 12
                         Button {
                             ToolTip.visible: hovered
-                            ToolTip.text: rec.recording ? (rec.replay ? qsTr("Stop instant replay (Ctrl+Shift+R from any app). If none was saved yet, the last stretch is kept") : qsTr("Stop recording (Ctrl+Shift+R from any app)")) : replayBox.checked ? qsTr("Instant Replay Mode is on: this keeps only the last stretch in memory until Save Replay keeps it. Untick it on the Record tab for a full recording") : qsTr("Start recording (Ctrl+Shift+R from any app)")
+                            ToolTip.text: rec.recording ? (rec.replay ? qsTr("Stop instant replay (Ctrl+Shift+R from any app). If none was saved yet, the last stretch is kept") : qsTr("Stop recording (Ctrl+Shift+R from any app)")) : replayBox.checked ? qsTr("Instant Replay Mode is on: this keeps only the last stretch in memory until the clapperboard saves it, and Stop with none saved keeps the last stretch. Untick it on the Record tab for a full recording") : qsTr("Start recording (Ctrl+Shift+R from any app)")
                             // Idle it sits on the blue highlight, so the record circle carries its own white ring.
                             icon.source: Ui.icon(rec.recording || rec.saving ? "stop" : "record-lit")
                             icon.color: !enabled ? Ui.iconDisabledColor : rec.recording ? Ui.stopColor : "transparent"
                             display: AbstractButton.TextBesideIcon
                             id: recordButton
-                            text: rec.saving ? qsTr("Saving…") : rec.recording ? qsTr("Stop") : qsTr("Record")
+                            // In Instant Replay Mode it says Start and gives up width to the clapperboard beside it.
+                            text: rec.saving ? qsTr("Saving…") : rec.recording ? qsTr("Stop") : replayBox.checked ? qsTr("Start") : qsTr("Record")
                             enabled: !rec.saving
                             highlighted: !rec.recording
                             font.pixelSize: 18
-                            implicitWidth: 140
+                            implicitWidth: replayBox.checked || rec.replay ? 112 : 140
                             implicitHeight: 52
                             background: StripButtonBackground {}
                             onClicked: page.toggle()
+                        }
+                        // Instant Replay Mode: the clapperboard, beside Start or Stop. Each press saves the last stretch,
+                        // placed as Save Replay will says; recording goes on and the tab stays. After a press it is dimmed,
+                        // with the seconds left over it, until Delay next has passed.
+                        Button {
+                            id: saveReplayButton
+                            objectName: "saveReplayButton"
+                            readonly property int wait: rec.replay ? Math.max(0, Math.ceil((rec.replayReadyAt - page.replayNow) / 1000)) : 0
+                            ToolTip.visible: hovered
+                            ToolTip.text: !rec.recording ? qsTr("Start first: then this saves the last stretch to the timeline (Ctrl+Shift+F9 from any app)")
+                                          : wait > 0 ? qsTr("The next replay can be saved in %1 s (Delay next)").arg(wait)
+                                          : qsTr("Save the last stretch, placed as Save Replay will says (Ctrl+Shift+F9 from any app). Recording goes on, and you stay on this tab")
+                            icon.source: Ui.icon("clapperboard")
+                            icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                            display: AbstractButton.TextBesideIcon
+                            text: rec.savingReplay ? qsTr("Saving replay…") : qsTr("Save Replay to Timeline")
+                            visible: replayBox.checked || rec.replay
+                            enabled: rec.replay && !rec.savingReplay && !rec.saving && wait === 0
+                            font.pixelSize: 18
+                            implicitHeight: 52
+                            background: StripButtonBackground {}
+                            onClicked: rec.saveReplay("button")
+                            // While Delay next runs, the icon and words fade and the seconds left sit over them.
+                            Binding {
+                                target: saveReplayButton.contentItem
+                                property: "opacity"
+                                value: saveReplayButton.wait > 0 ? 0.25 : 1
+                            }
+                            Label {
+                                objectName: "replayWait"
+                                anchors.centerIn: parent
+                                visible: saveReplayButton.wait > 0
+                                text: saveReplayButton.wait
+                                font.pixelSize: 32
+                                font.bold: true
+                                color: "#60a5fa"
+                            }
                         }
                         Button {
                             objectName: "pauseButton"
@@ -1176,22 +1253,6 @@ Pane {
                             font.family: "monospace"
                             color: rec.paused ? "#f5b942" : rec.recording ? "#ff6b6b" : "#c8c8cc"
                             visible: rec.recording || rec.seconds > 0
-                        }
-                        Button {
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Save the last stretch as a recording, placed as Save Replay will says (Ctrl+Shift+F9 from any app). Recording goes on, and you stay on this tab")
-                            icon.source: Ui.icon("clapperboard")
-                            icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
-                            display: AbstractButton.TextBesideIcon
-                            id: saveReplayButton
-                            objectName: "saveReplayButton"
-                            text: rec.savingReplay ? qsTr("Saving replay…") : qsTr("Save Replay")
-                            visible: rec.replay
-                            enabled: rec.replay && !rec.savingReplay && !rec.saving
-                            font.pixelSize: 18
-                            implicitHeight: 52
-                            background: StripButtonBackground {}
-                            onClicked: rec.saveReplay("button")
                         }
                         Button {
                             icon.source: Ui.icon("marker")
