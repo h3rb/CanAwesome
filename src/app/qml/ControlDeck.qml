@@ -91,7 +91,7 @@ Window {
     }
 
     function triggerName(t) {
-        return t === "hotkey" ? qsTr("by Ctrl+Shift+F9") : t === "command" ? qsTr("by an agent or script")
+        return t === "stop" ? qsTr("on Stop") : t === "hotkey" ? qsTr("by Ctrl+Shift+F9") : t === "command" ? qsTr("by an agent or script")
              : t === "deck" ? qsTr("from this deck") : qsTr("by the Save Replay button")
     }
 
@@ -425,7 +425,7 @@ Window {
                     iconTint: "#ef4444"
                     text: qsTr("Stop")
                     enabled: deck.recorder.recording && !deck.recorder.saving
-                    tip: qsTr("Stop keeping the replay. What was not saved is gone")
+                    tip: qsTr("Stop keeping the replay. If none was saved yet, the last stretch is kept as one; the rest is gone")
                     onClicked: deck.stopRequested()
                 }
 

@@ -22,6 +22,7 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 - Right-click a clip on the timeline for Cut, Copy, Paste, Duplicate, Delete, Ripple delete, Split at playhead, Separate audio, Remove transitions and Properties, each one undo step. Properties shows what the clip is and where it sits, and takes a typed start and length. Right-click empty space on a track to paste there. Ctrl+X cuts the selected clip, and a copied or cut clip still pastes after the original is gone (`clip.get` and `clip.paste` for agents).
 
 ### Changed
+- Stopping an instant replay that saved nothing keeps its last stretch as a replay and places it as **Save Replay will** says, instead of losing the whole run. While Instant Replay Mode is ticked, the Record strip says so in blue (the folded strip hides the tick box), and Record's tooltip says only the last stretch is kept.
 - Control deck and Record strip buttons say "Mic" for "Microphone", cut long names in the middle so both ends show, and mark a webcam's own microphone with a small camera.
 - The Record tab puts Screen Capture and Recording on the left and Peripherals on the right, so it fits a 1920 × 1080 screen with less empty space; the main window never opens bigger than its screen.
 

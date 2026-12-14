@@ -153,6 +153,11 @@ private:
     bool paused_ = false;
     QString replayFormat_;
     std::thread replaySaver_;
+    // Stopping an instant replay that saved nothing keeps its last stretch: written by stopper_ before the
+    // session stops, read in finishStop after the join.
+    QString stopReplayPath_;
+    double stopReplaySeconds_ = 0;
+    QString stopReplayError_;
     double seconds_ = 0;
     QString message_;
     QString lastFile_;

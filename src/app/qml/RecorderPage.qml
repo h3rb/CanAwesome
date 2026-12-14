@@ -733,7 +733,7 @@ Pane {
                         text: qsTr("Instant Replay Mode")
                         ToolTip.visible: hovered
                         ToolTip.delay: 600
-                        ToolTip.text: qsTr("Record all session long without filling the disk: only the last stretch is kept, in memory. When something worth keeping happens, press Save replay or Ctrl+Shift+F9 and that stretch becomes a file of its own.")
+                        ToolTip.text: qsTr("Record all session long without filling the disk: only the last stretch is kept, in memory. When something worth keeping happens, press Save replay or Ctrl+Shift+F9 and that stretch becomes a file of its own. Stop with none saved keeps the last stretch; the rest is not recorded.")
                     }
                     Label { text: qsTr("keeps the last"); enabled: replayBox.checked }
                     ComboBox {
@@ -1128,15 +1128,19 @@ Pane {
                                                                                       : qsTr("Ctrl+Shift+F8 marks this moment"))
                               : rec.replay ? (replayHotkey.registered ? qsTr("Ctrl+Shift+F9 from any app saves the replay")
                                                                     : qsTr("Ctrl+Shift+F9 saves the replay"))
+                              // Idle in Instant Replay Mode the strip says so, in the deck's replay blue: the folded strip
+                              // hides the tick box, and Record then keeps only the last stretch.
+                              : replayBox.checked ? qsTr("Instant Replay Mode: Record keeps only the last %1").arg(replayLength.currentText)
                                          : hotkey.registered ? qsTr("Ctrl+Shift+R from any app") : qsTr("Ctrl+Shift+R")
-                        color: "#8b8b93"
+                        objectName: "stripHint"
+                        color: !rec.recording && replayBox.checked ? "#60a5fa" : "#8b8b93"
                         font.pixelSize: 12
                     }
                     RowLayout {
                         spacing: 12
                         Button {
                             ToolTip.visible: hovered
-                            ToolTip.text: rec.recording ? qsTr("Stop recording (Ctrl+Shift+R from any app)") : replayBox.checked ? qsTr("Start keeping the last stretch in memory; Save replay keeps it") : qsTr("Start recording (Ctrl+Shift+R from any app)")
+                            ToolTip.text: rec.recording ? (rec.replay ? qsTr("Stop instant replay (Ctrl+Shift+R from any app). If none was saved yet, the last stretch is kept") : qsTr("Stop recording (Ctrl+Shift+R from any app)")) : replayBox.checked ? qsTr("Instant Replay Mode is on: this keeps only the last stretch in memory until Save Replay keeps it. Untick it on the Record tab for a full recording") : qsTr("Start recording (Ctrl+Shift+R from any app)")
                             // Idle it sits on the blue highlight, so the record circle carries its own white ring.
                             icon.source: Ui.icon(rec.recording || rec.saving ? "stop" : "record-lit")
                             icon.color: !enabled ? Ui.iconDisabledColor : rec.recording ? Ui.stopColor : "transparent"

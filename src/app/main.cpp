@@ -747,7 +747,24 @@ int main(int argc, char* argv[])
             {2500, [project, say] { return say("record.save-replay", project->run(QStringLiteral("record.save-replay")).isValid()); }},
             {3000, [grab, rec, say] { return say("replay saved by command", rec->replaysSaved() == 1 && rec->lastReplayTrigger() == QStringLiteral("command")) && grab("deck-replay-saved.png"); }},
             {100, [project, say] { return say("record.stop replay", project->run(QStringLiteral("record.stop")).isValid()); }},
-            {2500, [stopped, say] { return say("replay closed", stopped()); }},
+            {2500, [stopped, rec, say] {
+                 return say("replay closed", stopped()) && say("Stop after a save adds no second replay", rec->replaysSaved() == 1);
+             }},
+            // Stopping an instant replay that saved nothing keeps its last stretch instead of losing the run.
+            {500, [start, say] { return say("record.start replay, saved by nothing", start(15)); }},
+            {3000, [project, rec, say] {
+                 const qsizetype clips = project->clips().size();
+                 rec->setProperty("clipsBeforeStop", clips);
+                 return say("record.stop replay with none saved", project->run(QStringLiteral("record.stop")).isValid());
+             }},
+            {3000, [stopped, rec, project, say] {
+                 const QString kept = rec->lastFile();
+                 return say("replay closed", stopped())
+                        && say("Stop kept the last stretch", rec->replaysSaved() == 1 && rec->lastReplayTrigger() == QStringLiteral("stop")
+                                                                 && QFileInfo(kept).fileName().startsWith(QStringLiteral("Replay ")) && QFileInfo(kept).size() > 0)
+                        && say("and placed it", project->hasMedia(kept)
+                                                    && project->clips().size() > rec->property("clipsBeforeStop").toLongLong());
+             }},
         });
         auto next = std::make_shared<std::function<void(std::size_t)>>();
         *next = [steps, next, root](std::size_t i) {
