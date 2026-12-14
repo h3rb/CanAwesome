@@ -727,12 +727,12 @@ int main(int argc, char* argv[])
                  // The other places "When I stop" can put a recording: the beginning (the rest moves later),
                  // the cursor, and the Collected Media only.
                  const double before = project->duration();
-                 const bool start = !project->placeRecording(rec->lastFile(), QStringLiteral("start")).isEmpty();
+                 const bool atStart = !project->placeRecording(rec->lastFile(), QStringLiteral("start")).isEmpty();
                  const double afterStart = project->duration();
                  const bool cursor = !project->placeRecording(rec->lastFile(), QStringLiteral("cursor"), 0.5).isEmpty();
                  const double afterCursor = project->duration();
                  const bool media = !project->placeRecording(rec->lastFile(), QStringLiteral("media")).isEmpty();
-                 return say("a recording at the beginning moves the rest later", start && afterStart > before + 0.5)
+                 return say("a recording at the beginning moves the rest later", atStart && afterStart > before + 0.5)
                         && say("a recording at the cursor moves the rest later", cursor && afterCursor > afterStart + 0.5)
                         && say("Collected Media leaves the timeline as it is", media && std::abs(project->duration() - afterCursor) < 0.01);
              }},
