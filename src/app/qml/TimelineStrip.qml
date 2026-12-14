@@ -607,7 +607,6 @@ Rectangle {
 
                         Label {
                             anchors.fill: parent
-                            anchors.leftMargin: 6
                             anchors.rightMargin: 6
                             verticalAlignment: Text.AlignVCenter
                             elide: Text.ElideRight

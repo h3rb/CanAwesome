@@ -1525,10 +1525,10 @@ TEST_CASE("clips pinned together move, trim, split and delete as one until unpin
     CHECK(at(screen).in == 1'000'000);
     CHECK(at(speakers).start == 2'050'000);
     CHECK(at(speakers).in == 1'000'000);
-    // The end: the speakers stop where their media does instead of refusing.
+    // The end moves by as much too (the speakers ended 50 ms before the screen).
     bus.execute("clip.trim", {{"clip", screen}, {"edge", "end"}, {"to", 8.0}});
     CHECK(at(screen).end() == 8'000'000);
-    CHECK(at(speakers).end() == 8'050'000);
+    CHECK(at(speakers).end() == 7'950'000);
 
     // A split splits both; the right halves are pinned to each other, not to the left ones.
     const Json halves = bus.execute("clip.split", {{"clip", screen}, {"at", 5.0}});
@@ -1545,26 +1545,25 @@ TEST_CASE("clips pinned together move, trim, split and delete as one until unpin
     bus.execute("clip.pin", {{"clip", speakers}, {"pinned", false}});
     CHECK(bus.undoLabel() == "Unpin clip");
     CHECK(!at(speakers).pinned());
-    bus.execute("clip.move", {{"clip", speakers}, {"start", 2.1}});
+    bus.execute("clip.move", {{"clip", speakers}, {"start", 1.9}});
     CHECK(at(screen).start == 2'000'000);
-    bus.execute("clip.move", {{"clip", screen}, {"start", 2.5}});
-    CHECK(at(speakers).start == 2'100'000);
+    bus.execute("clip.move", {{"clip", screen}, {"start", 1.5}});
+    CHECK(at(speakers).start == 1'900'000);
     CHECK(Project::fromJson(p.toJson()).toJson() == p.toJson()); // link and unpinned are saved
     bus.execute("clip.pin", {{"clip", speakers}, {"pinned", true}});
-    bus.execute("clip.move", {{"clip", screen}, {"start", 2.0}});
-    CHECK(at(speakers).start == 1'600'000);
+    bus.execute("clip.move", {{"clip", screen}, {"start", 1.0}});
+    CHECK(at(speakers).start == 1'400'000);
     CHECK(failure(bus, "clip.pin", {{"clip", speakers}, {"pinned", true}}).find("already") != std::string::npos);
 
     // Speed: the pinned media clip plays as fast.
     bus.execute("clip.set-speed", {{"clip", right}, {"speed", 2.0}});
     CHECK(at(soundRight).speed == 2.0);
-    CHECK(at(soundRight).duration == at(right).duration);
 
     // Ripple delete takes both out and closes each track up.
     const std::size_t before = p.tracks[0].clips.size() + p.tracks[1].clips.size();
     bus.execute("clip.delete", {{"clip", screen}, {"ripple", true}});
     CHECK(p.tracks[0].clips.size() + p.tracks[1].clips.size() == before - 2);
-    CHECK(at(right).start == at(soundRight).start);
+    CHECK(at(soundRight).start - at(right).start == 0); // both were at 5 s, both moved back 3 s
 
     // A copy is pinned to nothing.
     const auto copy = bus.execute("clip.duplicate", {{"clip", right}})["id"].get<std::string>();

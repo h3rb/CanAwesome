@@ -1061,13 +1061,21 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     std::vector<std::string> ids{id};
                     for (const auto& o : partnersOf(p, clipById(p, id).clip())) ids.push_back(o);
                     int moved = 0;
+                    // Every track closes up by the clip's own length, so what follows on the tracks of the clips
+                    // pinned to it stays in step with what follows it.
+                    const Micros length = clipById(p, id).clip().duration;
                     for (const auto& cid : ids) {
                         Taken gone = takeOut(p, cid);
                         if (!ripple) continue;
                         for (Clip& c : gone.track->clips) {
                             if (c.start < gone.clip.end()) continue;
-                            c.start -= gone.clip.duration;
+                            c.start -= length;
                             ++moved;
+                            if (c.start < 0) refuse("the clips after " + cid + " would move before 0 s: unpin it to delete it alone");
+                        }
+                        for (std::size_t i = 1; i < gone.track->clips.size(); ++i) {
+                            if (gone.track->clips[i].start < gone.track->clips[i - 1].end())
+                                refuse("closing the gap would overlap clips on " + gone.track->id + ": unpin " + cid + " to delete it alone");
                         }
                     }
                     return Json{{"moved", moved}, {"deleted", static_cast<int>(ids.size())}};
