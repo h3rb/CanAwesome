@@ -40,6 +40,7 @@ struct AudioTrackStats {
     double durationS = 0;
     double peakDb = -120;               // loudest sample, dBFS: shows the device really captured sound
     double rmsDb = -120;
+    double levelDb = -120;              // live meter: the latest peaks, falling 20 dB a second (dBFS)
     double deviceDriftPpm = 0;          // device clock against the capture clock, from device timestamps
     double arrivalDriftPpm = 0;         // the same from packet arrival times: a cross-check on the timestamps
     double driftSpanS = 0;              // 0: not measured (lost data, or system audio went quiet)

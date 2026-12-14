@@ -584,6 +584,7 @@ SessionStatus Session::status() const
         const auto t = d_->tracks[i]->stats();
         s.tracks.push_back({t.title, d_->trackKinds[i], t.packets, t.queueDrops, t.peakDb, {}, d_->audioOn ? d_->audioOn[i].load() : true,
                             d_->audioGain ? static_cast<double>(d_->audioGain[i].load()) : 1.0});
+        s.tracks.back().levelDb = t.levelDb;
         if (!t.error.empty() && s.error.empty()) s.error = t.title + ": " + t.error;
     }
     return s;
