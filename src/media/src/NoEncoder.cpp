@@ -13,9 +13,9 @@ namespace canawesome::media {
 std::unique_ptr<VideoEncoder> createHardwareEncoder() { return nullptr; }
 std::unique_ptr<Recording> createRecording(const std::string&, const RecordingOptions&) { return nullptr; }
 
-std::unique_ptr<GifWriter> GifWriter::open(const std::string&, int, int, int)
+std::unique_ptr<AnimationWriter> openFfmpegAnimation(const std::string&, AnimationWriter::Format, int, int, int, const AnimationOptions&)
 {
-    throw std::runtime_error("this build has no FFmpeg, so it cannot write GIFs");
+    return nullptr; // GIF needs no FFmpeg; animated PNG and WebP do
 }
 
 RepairReport repairRecording(const std::string&, const std::string&)

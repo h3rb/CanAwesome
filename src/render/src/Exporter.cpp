@@ -238,8 +238,11 @@ ExportResult exportTimeline(const std::vector<ExportClip>& clips, const ExportOp
     // What the file's extension asks for: a video, an animated GIF, one picture (the frame at fromNs) or the sound only.
     std::string extension = std::filesystem::path(std::u8string(options.path.begin(), options.path.end())).extension().string();
     for (char& ch : extension) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    const bool gif = extension == ".gif";
-    const bool still = extension == ".png" || extension == ".jpg" || extension == ".jpeg";
+    const bool png = extension == ".png" || extension == ".apng";
+    const bool webp = extension == ".webp";
+    // An animation: written frame by frame from pictures read back from the GPU, without sound.
+    const bool gif = extension == ".gif" || webp || (png && (options.animated || extension == ".apng"));
+    const bool still = !gif && (png || extension == ".jpg" || extension == ".jpeg");
     std::int64_t endNs = options.toNs;
     if (endNs < 0) {
         endNs = 0;
@@ -389,8 +392,11 @@ ExportResult exportTimeline(const std::vector<ExportClip>& clips, const ExportOp
 
     // A video goes to the hardware encoder; a GIF or a picture is read back from the GPU and written here.
     std::unique_ptr<media::Recording> recording;
-    std::unique_ptr<media::GifWriter> gifWriter;
-    if (gif) gifWriter = media::GifWriter::open(options.path, width, height, options.fps);
+    std::unique_ptr<media::AnimationWriter> gifWriter;
+    const auto animationFormat = webp ? media::AnimationWriter::Format::WebP
+                                 : png ? media::AnimationWriter::Format::Png
+                                       : media::AnimationWriter::Format::Gif;
+    if (gif) gifWriter = media::AnimationWriter::open(options.path, animationFormat, width, height, options.fps, options.animation);
     if (!gif && !still) {
         // A plain file for players and editors, not a crash-safe one, with the markers as chapters.
         media::RecordingOptions ro;
@@ -748,7 +754,7 @@ ExportResult exportTimeline(const std::vector<ExportClip>& clips, const ExportOp
         recording->finish(endFileNs);
         recording.reset();
     } else if (gifWriter != nullptr) {
-        result.encoder = "gif";
+        result.encoder = webp ? "webp" : png ? "apng" : "gif";
         gifWriter->finish();
         gifWriter.reset();
     } else {

@@ -5,6 +5,7 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 ## [Unreleased]
 
 ### Added
+- More ways to make an animation: GIF export now has a colour count (2 to 256), a palette per frame, one for the whole GIF or grays, five kinds of dithering, how many times it plays, frame rates from 5 to 50 fps and sizes from 320 px to full size. Pixels that did not change are left out, so each frame stores only what moved, with a threshold for what counts as a change, and frames that change nothing are merged. **Estimate** works out the file size before you export. Animated PNG and animated WebP join GIF in the Export dialog, and every export's message says how big the file came out. Agents get `animated` and `animation` on `export.start`.
 - A volume slider for each microphone and computer audio on the control deck, from silent to twice as loud (`record.volume` for agents).
 - The Record strip shows the screen, microphones, webcams and computer audio about to be recorded, like the control deck: click one to start it off, and while recording to switch it off and on. Count down, instant replay and what the window does while recording sit beside it, with a new **Keep this window open** choice, the default.
 

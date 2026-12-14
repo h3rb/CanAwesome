@@ -8,6 +8,7 @@
 #include "canawesome/core/Keyframes.hpp"
 #include "canawesome/core/Look.hpp"
 #include "canawesome/core/Zoom.hpp"
+#include "canawesome/media/GifWriter.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -67,7 +68,9 @@ struct ExportClip {
 inline constexpr int kBlurMoments = 8;
 
 struct ExportOptions {
-    std::string path;           // .mp4 or .mkv; .gif, .png, .jpg; .wav for the sound only
+    std::string path;           // .mp4 or .mkv; .gif or .webp (animations); .png, .jpg; .wav for the sound only
+    bool animated = false;      // a .png is an animated PNG rather than the one frame at fromNs
+    media::AnimationOptions animation; // how a GIF, animated PNG or WebP is written
     int width = 1920;
     int height = 1080;
     int fps = 60;

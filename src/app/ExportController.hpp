@@ -14,6 +14,7 @@
 #include <QString>
 #include <QUrl>
 #include <QVariantList>
+#include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
 
 #include <atomic>
@@ -41,6 +42,12 @@ class ExportController : public QObject {
     Q_PROPERTY(double loudness MEMBER loudness_ NOTIFY rangeChanged)
     // The file size start() aims under when its quality is "size", in megabytes (1,000,000 bytes).
     Q_PROPERTY(double targetMB MEMBER targetMB_ NOTIFY rangeChanged)
+    // How start() writes a GIF, animated PNG or WebP (animationOptions): colours, palette, dither, plays,
+    // transparentUnchanged, tolerance, lossless, quality; animated: true makes a .png an animated PNG.
+    Q_PROPERTY(QVariantMap animation MEMBER animation_ NOTIFY rangeChanged)
+    // estimate(): the file size it worked out, in bytes (below 0: none yet), and whether it is working.
+    Q_PROPERTY(double estimateBytes READ estimateBytes NOTIFY estimateChanged)
+    Q_PROPERTY(bool estimating READ estimating NOTIFY estimateChanged)
 
 public:
     explicit ExportController(QObject* parent = nullptr);
@@ -52,6 +59,8 @@ public:
     double progress() const { return totalFrames_ > 0 ? static_cast<double>(frames_) / static_cast<double>(totalFrames_) : 0; }
     QString status() const { return status_; }
     QString lastFile() const { return lastFile_; }
+    double estimateBytes() const { return estimateBytes_; }
+    bool estimating() const { return estimating_; }
 
     // Starts an export of the whole timeline at 1080p60 (or the given size and rate). `captions`: "burn"
     // (drawn into the picture), "file" (a .srt next to the video), "both" or "none". Returns false and sets
@@ -69,6 +78,14 @@ public:
     {
         return start(url.toLocalFile(), width, height, fps, captions, framing, motionBlur, codec, quality);
     }
+    // Works out about how big an animation (`suffix`: gif, png or webp) of the part start() would export
+    // comes out, with the same arguments and the animation settings: a few seconds from its middle are
+    // exported to a temporary file and the size scaled to the whole length. In the background like an
+    // export; estimateBytes has the answer. False (and status says why) when one is running.
+    Q_INVOKABLE bool estimate(const QString& suffix, int width, int height, int fps, const QString& captions = QStringLiteral("burn"),
+                              const QString& framing = QStringLiteral("fit"), bool motionBlur = false);
+    // The animation settings from a map like the animation property's (or export.start's "animation").
+    static media::AnimationOptions animationOptions(const QVariantMap& settings);
     // The video bitrate for a quality: small (0.04 bits per pixel per frame), standard (0.08, as the encoder
     // picks by itself) or high (0.16). HEVC gets two thirds of that, for about the same look.
     static std::int64_t bitrateFor(const std::string& quality, const std::string& codec, int width, int height, int fps);
@@ -95,7 +112,8 @@ public:
     static QString markerFrameName(int index, int count, const QString& label);
     // Is this path a picture (.png, .jpg) or a GIF rather than a video?
     static bool isStill(const QString& path);
-    static bool isGif(const QString& path);
+    // An animation: .gif, .webp, or .png when `animatedPng`.
+    static bool isAnimation(const QString& path, bool animatedPng = false);
     // Where an export's captions file goes: the video's path with .srt.
     static QString srtPathFor(const QString& videoPath);
     Q_INVOKABLE void cancel() { cancel_ = true; }
@@ -124,10 +142,14 @@ signals:
     void projectChanged();
     void stateChanged();
     void rangeChanged();
+    void estimateChanged();
     // After every export: error is empty on success (a cancelled export also succeeds, shorter).
     void finished(const QString& path, const QString& error);
 
 private:
+    // The options start() exports with, from its arguments and the properties.
+    render::ExportOptions optionsFor(const QString& path, int width, int height, int fps, const QString& captions, const QString& framing,
+                                     bool motionBlur, const QString& codec, const QString& quality) const;
     // begin() the first of options' chapters (when chapters is set) and queue the rest; every file of the
     // queue, chapters and shapes, gets targetMB as its own size target.
     bool startParts(const render::ExportOptions& options, bool chapters, bool captionsFile, QString* why, double targetMB = 0);
@@ -156,6 +178,10 @@ private:
     std::vector<render::ExportOptions> queued_; // queueShapes, chapters: still to export, in order
     bool splitChapters_ = false;
     double queueTargetMB_ = 0; // the size target of every queued file (0: none)
+    QVariantMap animation_;
+    bool estimating_ = false;       // the running export is estimate()'s sample
+    double estimateScale_ = 1;      // the whole part's length over the sample's
+    double estimateBytes_ = -1;
 };
 
 } // namespace canawesome::app
