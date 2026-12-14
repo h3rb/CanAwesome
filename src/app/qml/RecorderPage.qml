@@ -1081,31 +1081,6 @@ Pane {
         }
         }
 
-        // Live tracks: frames written, frames dropped, and how loud each audio track has been.
-        Repeater {
-            model: page.collapsed ? [] : rec.tracks
-            RowLayout {
-                required property var modelData
-                Layout.fillWidth: true
-                spacing: 12
-                Label { text: modelData.kind; color: "#8a8a90"; Layout.preferredWidth: 60 }
-                Label { text: modelData.title; Layout.preferredWidth: 320; elide: Text.ElideRight }
-                Label {
-                    visible: modelData.kind === "screen" || modelData.kind === "webcam"
-                    text: modelData.problem ? qsTr("%1 frames, then stopped: %2").arg(modelData.frames).arg(modelData.problem)
-                                            : qsTr("%1 frames, %2 dropped").arg(modelData.frames).arg(modelData.dropped)
-                    color: modelData.problem || modelData.dropped > 0 ? "#ffb35c" : "#c8c8cc"
-                }
-                ProgressBar {
-                    visible: modelData.kind === "mic" || modelData.kind === "system"
-                    from: -60; to: 0
-                    value: Math.max(-60, modelData.peakDb)
-                    Layout.preferredWidth: 200
-                    Accessible.name: qsTr("Loudest so far")
-                }
-            }
-        }
-
         Label {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
