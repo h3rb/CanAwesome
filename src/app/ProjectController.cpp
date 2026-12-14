@@ -636,7 +636,7 @@ void ProjectController::addProjectCommands()
                          try {
                              vision::DepthEstimator estimator(model.toStdString(), 8, true);
                              vision::FrameReader reader;
-                             std::unique_ptr<media::GifWriter> gif;
+                             std::unique_ptr<media::AnimationWriter> gif;
                              QSize size;
                              QImage last;
                              for (std::size_t i = 0; i < samples.size() && !depthStop_; ++i) {

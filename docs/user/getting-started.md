@@ -221,7 +221,26 @@ Press **Export…** and choose:
 - **Every shape**: to post one edit everywhere. After the shape you picked, CanAwesome saves the other two beside it, named with (16x9), (9x16) or (1x1). Cancel stops the rest.
 - **Chapters** (when the timeline has markers): one file per part between markers, named after your file, a number and the marker, such as `Lesson - 02 Setting up.mp4`. The part before the first marker is the intro. With **Every shape** too, each chapter comes in every shape.
 
-Then pick a file name. The export runs on the graphics card and the sound is mixed in. Besides MP4 and MKV video, the same dialog makes an **animated GIF** (no sound; small, medium or large) or a **WAV** of the sound only, for a podcast or an audio editor.
+Then pick a file name. The export runs on the graphics card and the sound is mixed in. Besides MP4 and MKV video, the same dialog makes a **WAV** of the sound only, for a podcast or an audio editor, and animations without sound.
+
+### Animations: GIF, animated PNG and WebP
+
+An **animated GIF** plays anywhere a picture can go: chats, issues, docs and wikis. **Animated WebP** is smaller with full colour and plays in every current browser; **animated PNG** keeps full colour with no dithering, but is bigger and some chats show only its first frame. For all three:
+
+- **Size**: the longer side, from 320 px to 1280 px, or the full size of the shape.
+- **Frame rate**: 5 to 50 fps. 10 to 15 suits screen recordings; a GIF cannot show more than 50.
+- **Plays**: over and over, or once, twice, 3, 5 or 10 times, then it stops on its last frame.
+- **File size**: **Estimate** exports a few seconds from the middle with your settings and works out the whole file's size from them, so you can try settings before the real export.
+
+A GIF has at most 256 colours, so it has more:
+
+- **Colours**: the most a frame may use, 2 to 256. Screens of text and windows often look the same with 32 or 64, in a smaller file.
+- **Palette**: **each frame its own** (the truest colour, picked from what changed in that frame), **one for the whole GIF** (steady colours from frame to frame and a smaller file; the frames wait in a temporary file beside the GIF until the last one is in) or **grays**.
+- **Dithering**: how colours the palette lacks are made from dots of the ones it has. **None** is crisp and best for screens; **pattern** stays steady from frame to frame; **Floyd–Steinberg**, **Sierra Lite** and **Atkinson** give the smoothest gradients, photos and webcams. Colours the palette has are never dithered, so text stays clean either way.
+- **Unchanged pixels**: left out, so each frame stores only what moved and the frame before shows through. A screen recording shrinks a lot. Frames that change nothing are always merged into the one before.
+- **Counts as changed**: any change, or only changes bigger than a shade, a small change or a clear one. Ignoring small changes shrinks recordings of video or a noisy webcam, but too much leaves faint trails.
+
+WebP has **Quality**: exact (lossless, best for text), high, standard or smaller.
 
 ### Pictures
 

@@ -190,11 +190,13 @@ ApplicationWindow {
         anchors.centerIn: parent
         Overlay.modal: Rectangle { color: "#99000000" }
         standardButtons: Dialog.Ok | Dialog.Cancel
-        Component.onCompleted: standardButton(Dialog.Ok).text = qsTr("Choose file…")
+        Component.onCompleted: {
+            standardButton(Dialog.Ok).text = qsTr("Choose file…")
+            standardButton(Dialog.Ok).enabled = Qt.binding(() => !exporter.estimating) // the estimate's export is running
+        }
         onAccepted: {
-            exporter.fromSeconds = exportRange.checked ? Math.max(window.rangeIn, 0) : 0
-            exporter.toSeconds = exportRange.checked && window.rangeOut >= 0 ? window.rangeOut : -1
-            exporter.loudness = exportOptions.gif ? 0 : exportLoudness.currentValue
+            exportOptions.applySettings()
+            exporter.loudness = exportOptions.anim ? 0 : exportLoudness.currentValue
             exporter.targetMB = exportSizeMB.value
             exporter.splitChapters = exportChapters.visible && exportChapters.checked
             exportDialog.open()
@@ -209,15 +211,55 @@ ApplicationWindow {
             property alias motionBlur: exportBlur.checked
             property alias captions: exportCaptions.currentIndex
             property alias format: exportFormat.currentIndex
-            property alias gifWidth: gifWidth.currentIndex
-            property alias gifFps: gifFps.currentIndex
+            property alias animSize: gifWidth.currentIndex
+            property alias animFps: gifFps.currentIndex
+            property alias gifColours: gifColours.value
+            property alias gifPalette: gifPalette.currentIndex
+            property alias gifDither: gifDither.currentIndex
+            property alias animPlays: animPlays.currentIndex
+            property alias gifUnchanged: gifUnchanged.checked
+            property alias gifTolerance: gifTolerance.currentIndex
+            property alias webpQuality: webpQuality.currentIndex
             property alias codec: exportCodec.currentIndex
             property alias quality: exportQuality.currentIndex
             property alias sizeMB: exportSizeMB.value
             property alias loudness: exportLoudness.currentIndex
         }
+        // An animation without sound: GIF (1), animated PNG (3) or animated WebP (4).
+        readonly property bool anim: exportFormat.currentIndex === 1 || exportFormat.currentIndex >= 3
         readonly property bool gif: exportFormat.currentIndex === 1
+        readonly property bool webp: exportFormat.currentIndex === 4
         readonly property bool wav: exportFormat.currentIndex === 2
+        readonly property string suffix: ["mp4", "gif", "wav", "png", "webp"][exportFormat.currentIndex]
+
+        // The part and the animation settings, onto the exporter (for an export or a size estimate).
+        function applySettings() {
+            exporter.fromSeconds = exportRange.checked ? Math.max(window.rangeIn, 0) : 0
+            exporter.toSeconds = exportRange.checked && window.rangeOut >= 0 ? window.rangeOut : -1
+            exporter.animation = {
+                animated: exportFormat.currentIndex === 3,
+                colours: gifColours.value,
+                palette: gifPalette.currentValue,
+                dither: gifDither.currentValue,
+                plays: animPlays.currentValue,
+                transparentUnchanged: gifUnchanged.checked,
+                tolerance: gifTolerance.currentValue,
+                lossless: webpQuality.currentValue === 101,
+                quality: Math.min(webpQuality.currentValue, 100)
+            }
+        }
+        // An animation's size: the longer side at the chosen size, the other in proportion (even, as encoders like).
+        function animSize(shape) {
+            const k = gifWidth.pixels > 0 ? Math.min(1, gifWidth.pixels / Math.max(shape.width, shape.height)) : 1
+            const even = v => Math.max(16, Math.round(v * k / 2) * 2)
+            return { width: even(shape.width), height: even(shape.height) }
+        }
+        // Everything an animation's size depends on: an estimate is shown only while they stay the same.
+        readonly property string estimateKey: JSON.stringify([exportFormat.currentIndex, exportShape.currentIndex, gifWidth.currentIndex,
+            gifFps.currentIndex, gifColours.value, gifPalette.currentIndex, gifDither.currentIndex, gifUnchanged.checked,
+            gifTolerance.currentIndex, webpQuality.currentIndex, exportBlur.checked, exportCaptions.currentIndex, exportRange.checked,
+            window.rangeIn, window.rangeOut, project.duration])
+        property string estimatedKey: ""
 
         GridLayout {
             columns: 2
@@ -229,10 +271,14 @@ ApplicationWindow {
                 id: exportFormat
                 objectName: "exportFormat"
                 Layout.preferredWidth: 240
-                model: [qsTr("Video (MP4 or MKV)"), qsTr("Animated GIF (no sound)"), qsTr("Sound only (WAV)")]
+                // New formats go at the end: the choice is saved by its place in the list.
+                model: [qsTr("Video (MP4 or MKV)"), qsTr("Animated GIF (no sound)"), qsTr("Sound only (WAV)"),
+                        qsTr("Animated PNG (no sound)"), qsTr("Animated WebP (no sound)")]
                 ToolTip.visible: hovered
                 ToolTip.text: exportOptions.wav ? qsTr("The mix as the video would sound, for a podcast or an audio editor")
-                                                : qsTr("A GIF plays anywhere a picture can go, such as chats, issues and docs. Keep it short and small")
+                            : exportOptions.webp ? qsTr("Smaller than a GIF with full colour, and plays in every current browser and most chats")
+                            : exportOptions.anim && !exportOptions.gif ? qsTr("Full colour with no dithering, larger than a GIF. Browsers play it; some chats show only the first frame")
+                            : qsTr("A GIF plays anywhere a picture can go, such as chats, issues and docs. Keep it short and small")
             }
 
             Label { text: qsTr("Shape"); visible: !exportOptions.wav }
@@ -268,33 +314,158 @@ ApplicationWindow {
                 text: qsTr("Cropped fills the frame and cuts off the sides of the picture; whole shows all of it with bars; follows the cursor crops like cropped, but moves with the recorded cursor.")
             }
 
-            Label { text: qsTr("GIF size"); visible: exportOptions.gif }
+            Label { text: qsTr("Size"); visible: exportOptions.anim }
             ComboBox {
                 ToolTip.visible: hovered
-                ToolTip.text: qsTr("How wide the GIF is (the longer side, for a tall one). Smaller loads faster in chats and docs")
+                ToolTip.text: qsTr("How wide the animation is (the longer side, for a tall one). Smaller loads faster in chats and docs")
                 id: gifWidth
                 objectName: "gifWidth"
-                visible: exportOptions.gif
+                visible: exportOptions.anim
                 Layout.preferredWidth: 240
-                model: [qsTr("Small (480 px)"), qsTr("Medium (640 px)"), qsTr("Large (960 px)")]
-                currentIndex: 1
-                readonly property int pixels: [480, 640, 960][currentIndex]
+                textRole: "text"
+                valueRole: "value"
+                model: [{ text: qsTr("Tiny (320 px)"), value: 320 }, { text: qsTr("Small (480 px)"), value: 480 },
+                        { text: qsTr("Medium (640 px)"), value: 640 }, { text: qsTr("800 px"), value: 800 },
+                        { text: qsTr("Large (960 px)"), value: 960 }, { text: qsTr("1280 px"), value: 1280 },
+                        { text: qsTr("Full size of the shape"), value: 0 }]
+                currentIndex: 2
+                readonly property int pixels: currentValue === undefined ? 640 : currentValue
             }
-            Label { text: qsTr("GIF frame rate"); visible: exportOptions.gif }
+            Label { text: qsTr("Frame rate"); visible: exportOptions.anim }
             ComboBox {
                 ToolTip.visible: hovered
-                ToolTip.text: qsTr("Frames per second in the GIF. Fewer makes a smaller file; motion looks less smooth")
+                ToolTip.text: qsTr("Frames per second. Fewer makes a smaller file; motion looks less smooth. A GIF can show at most 50")
                 id: gifFps
                 objectName: "gifFps"
+                visible: exportOptions.anim
+                Layout.preferredWidth: 240
+                model: ["5 fps", "10 fps", "12 fps", "15 fps", "20 fps", "24 fps", "25 fps", "30 fps", "50 fps"]
+                currentIndex: 3
+            }
+            Label { text: qsTr("Plays"); visible: exportOptions.anim }
+            ComboBox {
+                id: animPlays
+                objectName: "animPlays"
+                visible: exportOptions.anim
+                Layout.preferredWidth: 240
+                textRole: "text"
+                valueRole: "value"
+                model: [{ text: qsTr("Over and over"), value: 0 }, { text: qsTr("Once"), value: 1 }, { text: qsTr("Twice"), value: 2 },
+                        { text: qsTr("3 times"), value: 3 }, { text: qsTr("5 times"), value: 5 }, { text: qsTr("10 times"), value: 10 }]
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("How many times it plays before it stops on its last frame")
+            }
+            Label { text: qsTr("Colours"); visible: exportOptions.gif }
+            SpinBox {
+                id: gifColours
+                objectName: "gifColours"
+                visible: exportOptions.gif
+                Layout.preferredWidth: 160
+                from: 2
+                to: 256
+                value: 256
+                editable: true
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("The most colours a frame may use. Fewer makes a smaller file; screens of text and windows often need only 32 or 64")
+            }
+            Label { text: qsTr("Palette"); visible: exportOptions.gif }
+            ComboBox {
+                id: gifPalette
+                objectName: "gifPalette"
                 visible: exportOptions.gif
                 Layout.preferredWidth: 240
-                model: ["10 fps", "15 fps", "20 fps"]
-                currentIndex: 1
+                textRole: "text"
+                valueRole: "value"
+                model: [{ text: qsTr("Each frame its own"), value: "frame" },
+                        { text: qsTr("One for the whole GIF"), value: "shared" },
+                        { text: qsTr("Grays"), value: "gray" }]
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Each frame its own: the truest colour, chosen from what changed in that frame. One for the whole GIF: steady colours from frame to frame and a smaller file, from every frame at once (the frames wait in a temporary file beside the GIF until the last one). Grays: black and white")
+            }
+            Label { text: qsTr("Dithering"); visible: exportOptions.gif }
+            ComboBox {
+                id: gifDither
+                objectName: "gifDither"
+                visible: exportOptions.gif
+                Layout.preferredWidth: 240
+                textRole: "text"
+                valueRole: "value"
+                model: [{ text: qsTr("None (crisp, best for screens)"), value: "none" },
+                        { text: qsTr("Pattern (steady between frames)"), value: "ordered" },
+                        { text: qsTr("Floyd–Steinberg (smoothest)"), value: "floyd" },
+                        { text: qsTr("Sierra Lite (smooth, lighter)"), value: "sierra" },
+                        { text: qsTr("Atkinson (high contrast)"), value: "atkinson" }]
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("How colours the palette lacks are made up from dots of the ones it has, so gradients, photos and webcams do not band. Colours the palette has are never dithered, so text stays clean. Dithering makes a bigger file")
+            }
+            Label { text: qsTr("Unchanged pixels"); visible: exportOptions.gif }
+            CheckBox {
+                id: gifUnchanged
+                objectName: "gifUnchanged"
+                visible: exportOptions.gif
+                checked: true
+                text: qsTr("Leave out, so each frame keeps only what moved")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Pixels that did not change since the last frame are left see-through, so the frame before shows through them: a much smaller file for screen recordings. Frames that change nothing are always merged into the one before")
+            }
+            Label { text: qsTr("Counts as changed"); visible: exportOptions.gif }
+            ComboBox {
+                id: gifTolerance
+                objectName: "gifTolerance"
+                visible: exportOptions.gif
+                Layout.preferredWidth: 240
+                textRole: "text"
+                valueRole: "value"
+                model: [{ text: qsTr("Any change (exact)"), value: 0 }, { text: qsTr("More than a shade"), value: 4 },
+                        { text: qsTr("A small change"), value: 12 }, { text: qsTr("A clear change"), value: 32 }]
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("How much a pixel must change to be drawn again. Ignoring small changes shrinks recordings of video or noisy webcams, but too much leaves faint trails behind what moves")
+            }
+            Label { text: qsTr("Quality"); visible: exportOptions.webp }
+            ComboBox {
+                id: webpQuality
+                objectName: "webpQuality"
+                visible: exportOptions.webp
+                Layout.preferredWidth: 240
+                textRole: "text"
+                valueRole: "value"
+                model: [{ text: qsTr("Exact (lossless)"), value: 101 }, { text: qsTr("High"), value: 90 },
+                        { text: qsTr("Standard"), value: 80 }, { text: qsTr("Smaller file"), value: 60 }]
+                currentIndex: 2
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Exact keeps every pixel, which suits text and screens; the others are smaller and soften fine detail")
+            }
+            Label { text: qsTr("File size"); visible: exportOptions.anim }
+            RowLayout {
+                visible: exportOptions.anim
+                spacing: 8
+                Button {
+                    objectName: "estimateSize"
+                    text: exporter.estimating ? qsTr("Working…") : qsTr("Estimate")
+                    enabled: !exporter.exporting && project.duration > 0
+                    onClicked: {
+                        exportOptions.applySettings()
+                        const shape = exportShape.model[exportShape.currentIndex]
+                        const size = exportOptions.animSize(shape)
+                        exportOptions.estimatedKey = exportOptions.estimateKey
+                        exporter.estimate(exportOptions.suffix, size.width, size.height, parseInt(gifFps.currentText),
+                                          exportCaptions.currentValue === "none" ? "none" : "burn", shape.framing, exportBlur.checked)
+                    }
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Export a few seconds from the middle with these settings and work out the whole file's size from them")
+                }
+                Label {
+                    objectName: "estimateLabel"
+                    opacity: 0.8
+                    text: exporter.estimating ? ""
+                          : exporter.estimateBytes >= 0 && exportOptions.estimatedKey === exportOptions.estimateKey
+                            ? qsTr("About %1").arg(exportOptions.sizeText(exporter.estimateBytes)) : ""
+                }
             }
 
-            Label { text: qsTr("Frame rate"); visible: !exportOptions.gif && !exportOptions.wav }
+            Label { text: qsTr("Frame rate"); visible: !exportOptions.anim && !exportOptions.wav }
             ComboBox {
-                visible: !exportOptions.gif && !exportOptions.wav
+                visible: !exportOptions.anim && !exportOptions.wav
                 id: exportFps
                 objectName: "exportFps"
                 Layout.preferredWidth: 240
@@ -304,11 +475,11 @@ ApplicationWindow {
                 ToolTip.text: qsTr("120 keeps every frame of a 120 fps recording")
             }
 
-            Label { text: qsTr("Codec"); visible: !exportOptions.gif && !exportOptions.wav }
+            Label { text: qsTr("Codec"); visible: !exportOptions.anim && !exportOptions.wav }
             ComboBox {
                 id: exportCodec
                 objectName: "exportCodec"
-                visible: !exportOptions.gif && !exportOptions.wav
+                visible: !exportOptions.anim && !exportOptions.wav
                 Layout.preferredWidth: 240
                 textRole: "text"
                 valueRole: "value"
@@ -317,13 +488,13 @@ ApplicationWindow {
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("HEVC looks the same in about two thirds of the size, but some older players and sites cannot play it")
             }
-            Label { text: qsTr("Quality"); visible: !exportOptions.gif && !exportOptions.wav }
+            Label { text: qsTr("Quality"); visible: !exportOptions.anim && !exportOptions.wav }
             ComboBox {
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("How many bits the video gets: smaller file, standard, high, or picked so the file fits under a size")
                 id: exportQuality
                 objectName: "exportQuality"
-                visible: !exportOptions.gif && !exportOptions.wav
+                visible: !exportOptions.anim && !exportOptions.wav
                 Layout.preferredWidth: 240
                 textRole: "text"
                 valueRole: "value"
@@ -340,7 +511,7 @@ ApplicationWindow {
             SpinBox {
                 id: exportSizeMB
                 objectName: "exportSizeMB"
-                visible: !exportOptions.gif && !exportOptions.wav && exportQuality.currentValue === "size"
+                visible: !exportOptions.anim && !exportOptions.wav && exportQuality.currentValue === "size"
                 Layout.preferredWidth: 160
                 from: 1
                 to: 4000
@@ -370,7 +541,7 @@ ApplicationWindow {
                 objectName: "exportCaptions"
                 visible: !exportOptions.wav
                 // A GIF can only carry them in the picture.
-                enabled: !exportOptions.gif
+                enabled: !exportOptions.anim
                 Layout.preferredWidth: 240
                 textRole: "text"
                 valueRole: "value"
@@ -382,11 +553,11 @@ ApplicationWindow {
                 ]
             }
 
-            Label { text: qsTr("Loudness"); visible: !exportOptions.gif }
+            Label { text: qsTr("Loudness"); visible: !exportOptions.anim }
             ComboBox {
                 id: exportLoudness
                 objectName: "exportLoudness"
-                visible: !exportOptions.gif
+                visible: !exportOptions.anim
                 Layout.preferredWidth: 240
                 textRole: "text"
                 valueRole: "value"
@@ -413,11 +584,11 @@ ApplicationWindow {
                 ToolTip.text: qsTr("I marks where the part starts and O where it ends, at the playhead; Alt+X clears them")
             }
 
-            Label { text: qsTr("Every shape"); visible: !exportOptions.gif && !exportOptions.wav }
+            Label { text: qsTr("Every shape"); visible: !exportOptions.anim && !exportOptions.wav }
             CheckBox {
                 id: exportAllShapes
                 objectName: "exportAllShapes"
-                visible: !exportOptions.gif && !exportOptions.wav
+                visible: !exportOptions.anim && !exportOptions.wav
                 text: qsTr("Also save the other shapes, one after another")
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("One edit for every site: landscape 16:9, vertical 9:16 and square 1:1, each beside the file you pick with (16x9), (9x16) or (1x1) added to its name. The vertical and square ones are cropped, or whole with bars if you picked a whole shape.")
@@ -434,6 +605,12 @@ ApplicationWindow {
             }
         }
 
+        function sizeText(bytes) {
+            return bytes >= 1e6 ? qsTr("%1 MB").arg((bytes / 1e6).toFixed(1)) : qsTr("%1 KB").arg(Math.max(1, Math.round(bytes / 1e3)))
+        }
+        // The estimate's sample export runs on: stop it when the dialog goes.
+        onClosed: if (exporter.estimating) exporter.cancel()
+
         // The shapes queueShapes adds for "Every shape": the two that are not the one picked.
         function otherShapes(picked) {
             const framing = picked.framing === "fit" && picked.width !== 1920 ? "fit" : "fill"
@@ -447,18 +624,18 @@ ApplicationWindow {
         id: exportDialog
         title: qsTr("Export video")
         fileMode: FileDialog.SaveFile
-        defaultSuffix: exportOptions.wav ? "wav" : exportOptions.gif ? "gif" : "mp4"
+        defaultSuffix: exportOptions.suffix
         nameFilters: exportOptions.wav ? [qsTr("WAV sound (*.wav)")]
-                     : exportOptions.gif ? [qsTr("Animated GIF (*.gif)")] : [qsTr("MP4 video (*.mp4)"), qsTr("Matroska video (*.mkv)")]
+                     : exportOptions.gif ? [qsTr("Animated GIF (*.gif)")]
+                     : exportOptions.webp ? [qsTr("Animated WebP (*.webp)")]
+                     : exportOptions.anim ? [qsTr("Animated PNG (*.png)")] : [qsTr("MP4 video (*.mp4)"), qsTr("Matroska video (*.mkv)")]
         onAccepted: {
             const shape = exportShape.model[exportShape.currentIndex]
             if (exportOptions.wav) {
                 exporter.startUrl(selectedFile, shape.width, shape.height, 30, "none", shape.framing, false)
-            } else if (exportOptions.gif) {
-                // The longer side at the chosen size, the other in proportion (even, as encoders like).
-                const k = gifWidth.pixels / Math.max(shape.width, shape.height)
-                const even = v => Math.max(16, Math.round(v * k / 2) * 2)
-                exporter.startUrl(selectedFile, even(shape.width), even(shape.height), parseInt(gifFps.currentText),
+            } else if (exportOptions.anim) {
+                const size = exportOptions.animSize(shape)
+                exporter.startUrl(selectedFile, size.width, size.height, parseInt(gifFps.currentText),
                                   exportCaptions.currentValue === "none" ? "none" : "burn", shape.framing, exportBlur.checked)
             } else {
                 if (exporter.startUrl(selectedFile, shape.width, shape.height, parseInt(exportFps.currentText), exportCaptions.currentValue, shape.framing,
@@ -1744,7 +1921,7 @@ ApplicationWindow {
                         enabled: project.duration > 0
                         onClicked: exportOptions.open()
                         ToolTip.visible: hovered
-                        ToolTip.text: (exportOptions.gif ? qsTr("Render the timeline to an animated GIF: %1, %2%3 (Ctrl+E)")
+                        ToolTip.text: (exportOptions.anim ? qsTr("Render the timeline to an animation: %1, %2%3 (Ctrl+E)")
                                                          .arg(gifWidth.currentText).arg(gifFps.currentText)
                                                        : qsTr("Render the timeline to a video file, with every clip's sound mixed: %1, %2%3 (Ctrl+E)")
                                                          .arg(exportShape.currentText).arg(exportFps.currentText))

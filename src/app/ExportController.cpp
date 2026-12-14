@@ -14,6 +14,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLocale>
 #include <QMetaObject>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -142,7 +143,8 @@ void ExportController::setProject(ProjectController* project)
     core::CommandBus& bus = project->bus();
     // export.* change no project state: not undoable.
     bus.add({"export.start", "Render the timeline to a file (in the background; see export.status): a video (.mp4, .mkv), "
-                             "an animated GIF (.gif, no sound), the sound only (.wav) or one picture of the frame at `from` (.png, .jpg)",
+                             "an animation without sound (.gif, .webp, or .png with animated), the sound only (.wav) or one "
+                             "picture of the frame at `from` (.png, .jpg)",
              core::Json::parse(R"({"type":"object","properties":{
                  "path":{"type":"string","minLength":1},
                  "width":{"type":"integer","minimum":16,"maximum":7680,"description":"default: the project's frame, as project.set-canvas sets it"},
@@ -160,7 +162,18 @@ void ExportController::setProject(ProjectController* project)
                  "focusY":{"type":"number","minimum":0,"maximum":1,"description":"default: the project's frame's"},
                  "motionBlur":{"type":"boolean","default":false},
                  "chapters":{"type":"boolean","default":false},
-                 "loudness":{"type":"number","minimum":-40,"maximum":-5}},
+                 "loudness":{"type":"number","minimum":-40,"maximum":-5},
+                 "animated":{"type":"boolean","default":false,"description":"a .png is an animated PNG rather than one picture"},
+                 "animation":{"type":"object","description":"how a GIF, animated PNG or WebP is written","properties":{
+                     "colours":{"type":"integer","minimum":2,"maximum":256,"default":256,"description":"GIF: most colours a frame uses"},
+                     "palette":{"enum":["frame","shared","gray"],"default":"frame","description":"GIF: a palette per frame, one for the whole GIF, or grays"},
+                     "dither":{"enum":["none","ordered","floyd","sierra","atkinson"],"default":"none","description":"GIF: how missing colours are made up"},
+                     "plays":{"type":"integer","minimum":0,"maximum":65535,"default":0,"description":"times it plays; 0 for ever"},
+                     "transparentUnchanged":{"type":"boolean","default":true,"description":"GIF: leave out pixels that did not change"},
+                     "tolerance":{"type":"integer","minimum":0,"maximum":255,"default":0,"description":"GIF: change per channel still counted as unchanged"},
+                     "lossless":{"type":"boolean","default":false,"description":"WebP: exact pixels"},
+                     "quality":{"type":"integer","minimum":0,"maximum":100,"default":80,"description":"WebP: lossy quality"}},
+                     "additionalProperties":false}},
                  "required":["path"],"additionalProperties":false})"),
              false},
             [this](const core::Json& a) {
@@ -186,6 +199,17 @@ void ExportController::setProject(ProjectController* project)
                 o.focusY = a.value("focusY", frame.focusY);
                 o.motionBlur = a.value("motionBlur", false);
                 o.loudness = a.value("loudness", 0.0);
+                o.animated = a.value("animated", false);
+                if (a.contains("animation")) {
+                    QVariantMap settings;
+                    for (const auto& [key, value] : a["animation"].items()) {
+                        const QString k = QString::fromStdString(key);
+                        if (value.is_string()) settings.insert(k, QString::fromStdString(value.get<std::string>()));
+                        else if (value.is_boolean()) settings.insert(k, value.get<bool>());
+                        else if (value.is_number()) settings.insert(k, value.get<double>());
+                    }
+                    o.animation = animationOptions(settings);
+                }
                 const bool fit = a.value("quality", std::string("standard")) == "size";
                 QString why;
                 if (!startParts(o, a.value("chapters", false) && !isStill(QString::fromStdString(o.path)), captions == "file" || captions == "both",
@@ -282,8 +306,78 @@ std::int64_t ExportController::bitrateForSize(double megabytes, double seconds, 
     return std::clamp<std::int64_t>(static_cast<std::int64_t>(bits), 100'000, std::max<std::int64_t>(cap, 100'000));
 }
 
+media::AnimationOptions ExportController::animationOptions(const QVariantMap& settings)
+{
+    media::AnimationOptions a;
+    a.colours = std::clamp(settings.value(QStringLiteral("colours"), a.colours).toInt(), 2, 256);
+    const QString palette = settings.value(QStringLiteral("palette")).toString();
+    if (palette == QStringLiteral("shared") || palette == QStringLiteral("gray")) a.palette = palette.toStdString();
+    const QString dither = settings.value(QStringLiteral("dither")).toString();
+    if (QStringList{QStringLiteral("ordered"), QStringLiteral("floyd"), QStringLiteral("sierra"), QStringLiteral("atkinson")}.contains(dither))
+        a.dither = dither.toStdString();
+    a.plays = std::clamp(settings.value(QStringLiteral("plays"), a.plays).toInt(), 0, 65535);
+    a.transparentUnchanged = settings.value(QStringLiteral("transparentUnchanged"), a.transparentUnchanged).toBool();
+    a.tolerance = std::clamp(settings.value(QStringLiteral("tolerance"), a.tolerance).toInt(), 0, 255);
+    a.lossless = settings.value(QStringLiteral("lossless"), a.lossless).toBool();
+    a.quality = std::clamp(settings.value(QStringLiteral("quality"), a.quality).toInt(), 0, 100);
+    return a;
+}
+
 bool ExportController::start(const QString& path, int width, int height, int fps, const QString& captions, const QString& framing,
                              bool motionBlur, const QString& codec, const QString& quality)
+{
+    const render::ExportOptions o = optionsFor(path, width, height, fps, captions, framing, motionBlur, codec, quality);
+    QString why;
+    if (!startParts(o, splitChapters_ && !isStill(path), captions == QStringLiteral("file") || captions == QStringLiteral("both"), &why,
+                    quality == QStringLiteral("size") ? targetMB_ : 0.0)) {
+        status_ = why;
+        emit stateChanged();
+        return false;
+    }
+    return true;
+}
+
+bool ExportController::estimate(const QString& suffix, int width, int height, int fps, const QString& captions, const QString& framing,
+                                bool motionBlur)
+{
+    if (running_) {
+        status_ = tr("An export is already running");
+        emit stateChanged();
+        return false;
+    }
+    QString why = tr("Nothing to export: the timeline is empty");
+    std::int64_t end = 0;
+    if (project_ != nullptr)
+        for (const auto& c : clipsOf(project_->project())) end = std::max(end, c.startNs + c.durationNs);
+    const QString path = QDir(QDir::tempPath()).filePath(QStringLiteral("canawesome-size-%1.%2").arg(QCoreApplication::applicationPid()).arg(suffix));
+    render::ExportOptions o = optionsFor(path, width, height, fps, captions, framing, motionBlur, QStringLiteral("h264"), QStringLiteral("standard"));
+    if (o.toNs >= 0) end = std::min(end, o.toNs);
+    const std::int64_t whole = end - o.fromNs;
+    // Four seconds from the middle: long enough for what moves, short enough to come back quickly.
+    constexpr std::int64_t kSampleNs = 4'000'000'000;
+    const std::int64_t sample = std::min(whole, kSampleNs);
+    if (sample > 0) {
+        o.fromNs += (whole - sample) / 2;
+        o.toNs = o.fromNs + sample;
+        o.burnCaptions = captions != QStringLiteral("none");
+        queued_.clear();
+        estimating_ = true;
+        estimateScale_ = static_cast<double>(whole) / static_cast<double>(sample);
+        if (begin(o, false, &why)) {
+            status_ = tr("Working out the file size…");
+            emit stateChanged();
+            emit estimateChanged();
+            return true;
+        }
+        estimating_ = false;
+    }
+    status_ = why;
+    emit stateChanged();
+    return false;
+}
+
+render::ExportOptions ExportController::optionsFor(const QString& path, int width, int height, int fps, const QString& captions,
+                                                   const QString& framing, bool motionBlur, const QString& codec, const QString& quality) const
 {
     render::ExportOptions o;
     o.path = QFileInfo(path).absoluteFilePath().toStdString();
@@ -303,14 +397,9 @@ bool ExportController::start(const QString& path, int width, int height, int fps
     o.fromNs = static_cast<std::int64_t>(std::max(0.0, fromSeconds_) * 1e9);
     if (toSeconds_ > fromSeconds_) o.toNs = static_cast<std::int64_t>(toSeconds_ * 1e9);
     o.loudness = loudness_;
-    QString why;
-    if (!startParts(o, splitChapters_ && !isStill(path), captions == QStringLiteral("file") || captions == QStringLiteral("both"), &why,
-                    quality == QStringLiteral("size") ? targetMB_ : 0.0)) {
-        status_ = why;
-        emit stateChanged();
-        return false;
-    }
-    return true;
+    o.animation = animationOptions(animation_);
+    o.animated = animation_.value(QStringLiteral("animated")).toBool();
+    return o;
 }
 
 bool ExportController::startParts(const render::ExportOptions& options, bool chapters, bool captionsFile, QString* why, double targetMB)
@@ -493,9 +582,11 @@ bool ExportController::isStill(const QString& path)
     return suffix == QStringLiteral("png") || suffix == QStringLiteral("jpg") || suffix == QStringLiteral("jpeg");
 }
 
-bool ExportController::isGif(const QString& path)
+bool ExportController::isAnimation(const QString& path, bool animatedPng)
 {
-    return QFileInfo(path).suffix().toLower() == QStringLiteral("gif");
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QStringLiteral("gif") || suffix == QStringLiteral("webp") || suffix == QStringLiteral("apng") ||
+           (animatedPng && suffix == QStringLiteral("png"));
 }
 
 bool ExportController::begin(const render::ExportOptions& options, bool captionsFile, QString* why, double targetMB)
@@ -525,7 +616,7 @@ bool ExportController::begin(const render::ExportOptions& options, bool captions
     join(); // the last export's thread has finished; reap it
     render::ExportOptions withPlugins = options;
     const QString target = QString::fromStdString(options.path);
-    if (targetMB > 0 && !isStill(target) && !isGif(target) && !target.endsWith(QStringLiteral(".wav"), Qt::CaseInsensitive)) {
+    if (targetMB > 0 && !isStill(target) && !isAnimation(target) && !target.endsWith(QStringLiteral(".wav"), Qt::CaseInsensitive)) {
         withPlugins.bitrate = bitrateForSize(targetMB, static_cast<double>(end - options.fromNs) / 1e9, options.audio,
                                              bitrateFor("high", options.codec, options.width, options.height, options.fps));
     }
@@ -546,7 +637,7 @@ bool ExportController::begin(const render::ExportOptions& options, bool captions
     cancel_ = false;
     running_ = true;
     frames_ = 0;
-    totalFrames_ = isStill(QString::fromStdString(options.path))
+    totalFrames_ = isStill(QString::fromStdString(options.path)) && !isAnimation(QString::fromStdString(options.path), options.animated)
                        ? 1
                        : std::max<std::int64_t>(1, ((end - options.fromNs) * options.fps + 999'999'999) / 1'000'000'000);
     status_ = tr("Exporting %1").arg(QDir::toNativeSeparators(QString::fromStdString(options.path)));
@@ -586,6 +677,22 @@ void ExportController::done(const render::ExportResult& result, const QString& e
 {
     join();
     running_ = false;
+    if (estimating_) { // estimate()'s sample: its size, scaled to the whole part; the file goes
+        estimating_ = false;
+        const QString sample = QString::fromStdString(result.path);
+        const qint64 bytes = QFileInfo(sample).size();
+        QFile::remove(sample);
+        if (error.isEmpty() && !result.cancelled && bytes > 0) {
+            estimateBytes_ = static_cast<double>(bytes) * estimateScale_;
+            status_ = tr("About %1 at these settings").arg(QLocale().formattedDataSize(static_cast<qint64>(estimateBytes_)));
+        } else {
+            estimateBytes_ = -1;
+            status_ = error.isEmpty() ? tr("Stopped working out the file size") : tr("Could not work out the file size: %1").arg(error);
+        }
+        emit stateChanged();
+        emit estimateChanged();
+        return;
+    }
     const QString path = QDir::toNativeSeparators(QString::fromStdString(result.path));
     if (error.isEmpty() && !srt_.empty()) {
         QFile f(srtPathFor(QString::fromStdString(result.path)));
@@ -601,13 +708,14 @@ void ExportController::done(const render::ExportResult& result, const QString& e
             status_ = (result.cancelled ? tr("Stopped after %1 marker frames, in %2") : tr("Saved %1 marker frames to %2"))
                           .arg(result.frames)
                           .arg(path);
-        else if (isStill(path) && !result.cancelled)
+        else if (isStill(path) && result.encoder != "apng" && !result.cancelled)
             status_ = tr("Saved the frame: %1").arg(path);
         else
-            status_ = (result.cancelled ? tr("Export cancelled after %1 s: %2") : tr("Exported %1 s in %3 s: %2"))
+            status_ = (result.cancelled ? tr("Export cancelled after %1 s: %2 (%4)") : tr("Exported %1 s in %3 s: %2 (%4)"))
                           .arg(result.durationS, 0, 'f', 1)
                           .arg(path)
-                          .arg(result.elapsedS, 0, 'f', 1);
+                          .arg(result.elapsedS, 0, 'f', 1)
+                          .arg(QLocale().formattedDataSize(QFileInfo(path).size()));
     } else {
         status_ = tr("Export failed: %1").arg(error);
     }
@@ -631,7 +739,7 @@ void ExportController::done(const render::ExportResult& result, const QString& e
 int ExportController::queueShapes(const QVariantList& shapes)
 {
     const QString main = QString::fromStdString(lastOptions_.path);
-    if (!running_ || isStill(main) || isGif(main) || main.endsWith(QStringLiteral(".wav"), Qt::CaseInsensitive)) return 0;
+    if (!running_ || isStill(main) || isAnimation(main) || main.endsWith(QStringLiteral(".wav"), Qt::CaseInsensitive)) return 0;
     // Every export already lined up (the running one and its chapters) again in each shape.
     std::vector<render::ExportOptions> jobs{lastOptions_};
     jobs.insert(jobs.end(), queued_.begin(), queued_.end());
