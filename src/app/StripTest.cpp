@@ -325,6 +325,42 @@ void startStripTest(QQuickWindow* window, const QString& grabFile)
         const bool refused = project->tracks().value(0).toMap().value(QStringLiteral("clips")).toList().size() == static_cast<qsizetype>(before);
         check("Ctrl+V over another clip is refused", refused && !project->error().isEmpty());
     });
+    // The clip menu: right-click opens it on the clip; Cut keeps a whole copy that pastes back after the clip
+    // is gone ("Paste here" on a track), and Properties opens on the selected clip.
+    steps->push_back([=] {
+        const auto clips = [project] {
+            return static_cast<int>(project->tracks().value(0).toMap().value(QStringLiteral("clips")).toList().size());
+        };
+        const int before = clips();
+        const QVariantMap last = clipAt(0, before - 1);
+        const QVariantMap track = project->tracks().value(0).toMap();
+        QObject* menu = rootObject->findChild<QObject*>(QStringLiteral("clipMenu"));
+        if (menu != nullptr) {
+            QMetaObject::invokeMethod(menu, "openFor", Q_ARG(QVariant, last), Q_ARG(QVariant, track));
+            check("right-click opens the clip menu", menu->property("visible").toBool());
+            QMetaObject::invokeMethod(menu, "close");
+        } else {
+            check("right-click opens the clip menu", false);
+        }
+        item->setProperty("selectedClip", last.value(QStringLiteral("id")));
+        QMetaObject::invokeMethod(rootObject, "clipMenuAction", Q_ARG(QVariant, QStringLiteral("cut")));
+        check("Cut takes the clip away", clips() == before - 1 && item->property("selectedClip").toString().isEmpty() &&
+                                             item->property("canPaste").toBool());
+        const double at = project->duration() + 2.0;
+        QMetaObject::invokeMethod(rootObject, "pasteClipAt", Q_ARG(QVariant, track.value(QStringLiteral("id"))), Q_ARG(QVariant, at));
+        const QVariantMap pasted = clipAt(0, before - 1);
+        check("Paste here puts the cut clip back",
+              clips() == before && std::abs(pasted.value(QStringLiteral("start")).toDouble() - at) < 1e-6 &&
+                  std::abs(pasted.value(QStringLiteral("duration")).toDouble() - last.value(QStringLiteral("duration")).toDouble()) < 1e-6 &&
+                  item->property("selectedClip").toString() == pasted.value(QStringLiteral("id")).toString());
+        QMetaObject::invokeMethod(rootObject, "clipMenuAction", Q_ARG(QVariant, QStringLiteral("properties")));
+    });
+    steps->push_back([=] {
+        QObject* props = rootObject->findChild<QObject*>(QStringLiteral("clipProperties"));
+        check("Properties opens on the clip", props != nullptr && props->property("visible").toBool() &&
+                                                  props->property("clipId").toString() == item->property("selectedClip").toString());
+        if (props != nullptr) QMetaObject::invokeMethod(props, "reject");
+    });
     steps->push_back([=] {
         if (!grabFile.isEmpty()) w->grabWindow().save(grabFile); // the edited timeline, before undoing it
     });
@@ -334,7 +370,7 @@ void startStripTest(QQuickWindow* window, const QString& grabFile)
             project->undo();
             ++undone;
         }
-        check("undo everything, back to an empty project", undone == 17 && project->tracks().isEmpty());
+        check("undo everything, back to an empty project", undone == 19 && project->tracks().isEmpty());
     });
     // The shortcuts list opens and lists every shortcut.
     steps->push_back([=] {

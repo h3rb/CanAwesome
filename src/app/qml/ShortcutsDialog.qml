@@ -43,6 +43,8 @@ Dialog {
             [qsTr("S"), qsTr("Split at the playhead (the selected clip, or every track when nothing is selected)")],
             [qsTr("Delete or Backspace"), qsTr("Delete the selected clip")],
             [qsTr("Ctrl+C / Ctrl+V"), qsTr("Copy the selected clip; paste a copy at the playhead on its track")],
+            [qsTr("Ctrl+X"), qsTr("Cut the selected clip: copy it, then delete it")],
+            [qsTr("Right-click a clip"), qsTr("Cut, copy, paste, delete, split, properties and more")],
             [qsTr("Ctrl+D"), qsTr("Duplicate the selected clip right after itself")],
             [qsTr("Alt+Left / Alt+Right"), qsTr("Nudge the selected clip a frame earlier or later (with Shift, a second)")],
             [qsTr("Escape"), qsTr("Clear the selection")],

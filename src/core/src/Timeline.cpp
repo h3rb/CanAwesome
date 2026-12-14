@@ -116,6 +116,28 @@ Json clipJson(const Clip& c)
     return j;
 }
 
+// A clip from clipJson's form (a saved project, or clip.get). Throws on a missing field.
+Clip clipFromJson(const Json& c)
+{
+    Clip clip;
+    clip.id = c.at("id").get<std::string>();
+    clip.media = c.value("media", std::string());
+    clip.start = toMicros(c.at("start"));
+    clip.in = toMicros(c.at("in"));
+    clip.duration = toMicros(c.at("duration"));
+    clip.plugin = c.value("plugin", std::string());
+    clip.params = c.value("params", Json::object());
+    clip.volume = c.value("volume", 1.0);
+    clip.duck = c.value("duck", false);
+    if (c.contains("fadeIn")) clip.fadeIn = toMicros(c.at("fadeIn"));
+    if (c.contains("fadeOut")) clip.fadeOut = toMicros(c.at("fadeOut"));
+    clip.denoise = std::clamp(c.value("denoise", 0.0), 0.0, 1.0);
+    clip.clarity = std::clamp(c.value("clarity", 0.0), 0.0, 1.0);
+    clip.speed = std::clamp(c.value("speed", 1.0), kMinSpeed, kMaxSpeed);
+    clip.freeze = clip.plugin.empty() && c.value("freeze", false);
+    return clip;
+}
+
 // Puts a new track on top of the tracks that make the picture: before the composite divider, if there is one.
 Track& insertBeforeDivider(Project& p, Track t)
 {
@@ -465,25 +487,10 @@ Project Project::fromJson(const Json& j)
             t.hidden = tj.value("hidden", false);
             t.muted = tj.value("muted", false);
             for (const auto& c : tj.at("clips")) {
-                Clip clip;
-                clip.id = c.at("id").get<std::string>();
-                clip.media = c.value("media", std::string());
-                clip.start = toMicros(c.at("start"));
-                clip.in = toMicros(c.at("in"));
-                clip.duration = toMicros(c.at("duration"));
-                clip.plugin = c.value("plugin", std::string());
+                Clip clip = clipFromJson(c);
                 if (clip.plugin.empty() && p.findMedia(clip.media) == nullptr) {
                     throw std::invalid_argument("clip " + clip.id + " uses unknown media " + clip.media);
                 }
-                clip.params = c.value("params", Json::object());
-                clip.volume = c.value("volume", 1.0);
-                clip.duck = c.value("duck", false);
-                if (c.contains("fadeIn")) clip.fadeIn = toMicros(c.at("fadeIn"));
-                if (c.contains("fadeOut")) clip.fadeOut = toMicros(c.at("fadeOut"));
-                clip.denoise = std::clamp(c.value("denoise", 0.0), 0.0, 1.0);
-                clip.clarity = std::clamp(c.value("clarity", 0.0), 0.0, 1.0);
-                clip.speed = std::clamp(c.value("speed", 1.0), kMinSpeed, kMaxSpeed);
-                clip.freeze = clip.plugin.empty() && c.value("freeze", false);
                 place(t, std::move(clip));
             }
             p.tracks.push_back(std::move(t));
@@ -804,6 +811,44 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     return out;
                 });
                 r.label = "Duplicate clip";
+                return r;
+            });
+
+    bus.add({"clip.get", "A clip as the project file keeps it, and the id of the track it is on: what clip.paste takes, so a copy "
+                         "can be put back after the clip itself is gone",
+             schema(R"({"type":"object","properties":{"clip":{"type":"string"}},"required":["clip"],"additionalProperties":false})"), false},
+            [&p](const Json& a) {
+                const ClipRef ref = clipById(p, a["clip"].get<std::string>());
+                CommandResult r;
+                r.value = {{"clip", clipJson(ref.clip())}, {"track", ref.track->id}};
+                return r;
+            });
+
+    bus.add({"clip.paste", "Paste a clip from clip.get (a copy, or one cut away) on `track` at `start` (seconds; where it was unless "
+                           "given). The copy gets a new id and keeps everything the clip had",
+             schema(R"({"type":"object","properties":{"clip":{"type":"object"},"track":{"type":"string"},
+                        "start":{"type":"number","minimum":0}},"required":["clip","track"],"additionalProperties":false})")},
+            [&p](const Json& a) {
+                CommandResult r = changing(p, [&] {
+                    Clip c;
+                    try {
+                        c = clipFromJson(a["clip"]);
+                    } catch (const std::exception& e) {
+                        refuse(std::string("not a clip from clip.get: ") + e.what());
+                    }
+                    if (c.duration < kMinClip) refuse("the clip is shorter than 1 ms");
+                    if (c.plugin.empty()) {
+                        const Media& m = mediaFor(p, c);
+                        if (c.in < 0 || c.in >= m.duration) refuse("the clip starts past the end of " + m.id);
+                    }
+                    Track& to = trackById(p, a["track"].get<std::string>());
+                    if (a.contains("start")) c.start = toMicros(a["start"]);
+                    c.id = newId(p, 'c');
+                    Json out = clipJson(c);
+                    place(to, std::move(c));
+                    return out;
+                });
+                r.label = "Paste clip";
                 return r;
             });
 

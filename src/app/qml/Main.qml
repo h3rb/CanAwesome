@@ -768,20 +768,73 @@ ApplicationWindow {
         if (timeline.selectedClip === "") return
         if (project.run("clip.delete", { clip: timeline.selectedClip, ripple: ripple }) !== undefined) timeline.selectedClip = ""
     }
-    // Copy and paste of clips: Ctrl+C remembers the selected clip, Ctrl+V puts a copy of it at the playhead
-    // on its track, Ctrl+D puts one right after it. The copy is selected.
-    property string copiedClip: ""
+    // Copy and paste of clips: Ctrl+C keeps a copy of the selected clip (clip.get), Ctrl+X does too and deletes
+    // it, Ctrl+V puts the copy at the playhead on the track it came from, Ctrl+D puts one right after the clip.
+    // The copy is kept whole, so it still pastes after the clip itself is gone. What is pasted is selected.
+    property var clipboard: null // {clip, track, kind (its track's kind)}
     function typing() {
         const f = window.activeFocusItem
         return f !== null && f.selectedText !== undefined // a text field has the keys
     }
     function copyClip() {
-        if (timeline.selectedClip !== "") copiedClip = timeline.selectedClip
+        const id = timeline.selectedClip
+        if (id === "") return false
+        const r = project.run("clip.get", { clip: id })
+        if (r === undefined || r === null) return false
+        const t = project.tracks.find(t => t.id === r.track)
+        clipboard = { clip: r.clip, track: r.track, kind: t !== undefined ? t.kind : "" }
+        return true
     }
-    function pasteClip() {
-        if (copiedClip === "") return
-        const r = project.run("clip.duplicate", { clip: copiedClip, start: preview.position })
-        if (r !== undefined) timeline.selectedClip = r.id
+    function cutClip() {
+        if (copyClip()) removeSelected(false)
+    }
+    // On `trackId` at `at` seconds; with "" and -1, at the playhead on the track it came from, or, with that track
+    // gone, the first track of the same kind.
+    function pasteClip() { pasteClipAt("", -1) }
+    function pasteClipAt(trackId, at) {
+        if (clipboard === null) return
+        let track = trackId
+        if (track === "") {
+            const tracks = project.tracks
+            const home = tracks.find(t => t.id === clipboard.track) || tracks.find(t => t.kind === clipboard.kind)
+            if (home === undefined) return
+            track = home.id
+        }
+        const r = project.run("clip.paste", { clip: clipboard.clip, track: track, start: at < 0 ? preview.position : at })
+        if (r !== undefined && r !== null) timeline.selectedClip = r.id
+    }
+    // Takes off the transitions the selected video clip asks for, at its start and its end: one step.
+    function removeTransitions() {
+        const v = selectedVideo
+        if (v === null) return
+        const steps = []
+        if ((v.transition || "") !== "") steps.push("start")
+        if ((v.outSetting || "") !== "") steps.push("end")
+        if (steps.length === 0) return
+        project.beginUndoGroup(qsTr("Remove transitions"))
+        for (const at of steps) project.run("clip.set-transition", { clip: v.id, type: "none", at: at })
+        project.endUndoGroup()
+    }
+    // What the timeline's clip menu asks for, on the selected clip.
+    function clipMenuAction(action) {
+        switch (action) {
+        case "cut": cutClip(); break
+        case "copy": copyClip(); break
+        case "paste": pasteClip(); break
+        case "duplicate": duplicateClip(); break
+        case "delete": deleteSelected(); break
+        case "ripple-delete": rippleDeleteSelected(); break
+        case "split":
+            if (timeline.selectedClip !== "") project.run("clip.split", { clip: timeline.selectedClip, at: preview.position })
+            break
+        case "separate-audio": {
+            const r = project.run("clip.separate-audio", { clip: timeline.selectedClip })
+            if (r !== undefined && r !== null) timeline.selectedClip = r.clip
+            break
+        }
+        case "remove-transitions": removeTransitions(); break
+        case "properties": clipProperties.openFor(timeline.selectedClip); break
+        }
     }
     function duplicateClip() {
         if (timeline.selectedClip === "") return
@@ -3728,7 +3781,11 @@ ApplicationWindow {
                 rangeIn: window.rangeIn
                 rangeOut: window.rangeOut
                 snapping: snapButton.checked
+                canPaste: window.clipboard !== null
+                pasteKind: window.clipboard !== null ? (window.clipboard.clip.plugin || "") : ""
                 onSeekRequested: seconds => preview.seek(seconds)
+                onClipAction: action => window.clipMenuAction(action)
+                onPasteRequested: (track, at) => window.pasteClipAt(track, at)
             }
 
             // Transport.
@@ -3962,6 +4019,13 @@ ApplicationWindow {
     Shortcut { enabled: paletteDrag.active; sequence: "Escape"; onActivated: paletteDrag.cancel() }
     Shortcut { enabled: tabs.currentIndex === 1 && !window.typing(); sequences: [StandardKey.Copy]; onActivated: window.copyClip() }
     Shortcut { enabled: tabs.currentIndex === 1 && !window.typing(); sequences: [StandardKey.Paste]; onActivated: window.pasteClip() }
+    Shortcut { enabled: tabs.currentIndex === 1 && !window.typing(); sequences: [StandardKey.Cut]; onActivated: window.cutClip() }
+    // The timeline clip menu's Properties.
+    ClipProperties {
+        id: clipProperties
+        project: project
+        anchors.centerIn: parent
+    }
     Shortcut { enabled: tabs.currentIndex === 1 && !window.typing(); sequence: "Ctrl+D"; onActivated: window.duplicateClip() }
     Shortcut { enabled: tabs.currentIndex === 1; sequences: [StandardKey.ZoomIn, "Ctrl+=", "="]; onActivated: timeline.zoomIn() }
     Shortcut { enabled: tabs.currentIndex === 1; sequences: [StandardKey.ZoomOut, "-"]; onActivated: timeline.zoomOut() }
