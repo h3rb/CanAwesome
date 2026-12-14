@@ -141,7 +141,7 @@ int main(int argc, char* argv[])
                                             QStringLiteral("folder"));
     const QCommandLineOption prompterTestOption(QStringLiteral("prompter-test"),
                                                 QStringLiteral("Smoke test: load a script into the teleprompter, run a rehearsal, move the "
-                                                               "window, check the project keeps its place, save pictures to <folder> and exit."),
+                                                               "window and go full screen and back, check the project keeps its place, save pictures to <folder> and exit."),
                                                 QStringLiteral("folder"));
     parser.addOption(prompterTestOption);
     parser.addOptions({hwOption, benchOption, reportOption, sizeOption, calloutsOption, grabOption, atOption, recordOption,
@@ -813,6 +813,22 @@ int main(int argc, char* argv[])
             const QVariantMap kept = project->teleprompter();
             bool ok = say("the project keeps where it moved", kept.value(QStringLiteral("x")).toInt() == prompter->x());
             ok &= say("record tab picture", main->grabWindow().save(folder.filePath(QStringLiteral("record-tab.png"))));
+            if (!ok) QCoreApplication::exit(1);
+            prompter->setProperty("testX", prompter->x());
+            QMetaObject::invokeMethod(prompter, "toggleFullScreen");
+        });
+        QTimer::singleShot(7000, root, [=] {
+            const QRect screen = prompter->screen()->geometry();
+            bool ok = say("F11 fills the display it is on", prompter->property("fullScreen").toBool() && prompter->width() == screen.width());
+            ok &= say("the project keeps full screen", project->teleprompter().value(QStringLiteral("fullScreen")).toBool());
+            ok &= say("full screen picture", prompter->grabWindow().save(folder.filePath(QStringLiteral("prompter-full.png"))));
+            if (!ok) QCoreApplication::exit(1);
+            QMetaObject::invokeMethod(prompter, "toggleFullScreen");
+        });
+        QTimer::singleShot(8500, root, [=] {
+            bool ok = say("back to the window where it was", !prompter->property("fullScreen").toBool() && prompter->x() == prompter->property("testX").toInt());
+            ok &= say("the project keeps the window", !project->teleprompter().value(QStringLiteral("fullScreen")).toBool()
+                                                         && project->teleprompter().value(QStringLiteral("x")).toInt() == prompter->x());
             QCoreApplication::exit(ok ? 0 : 1);
         });
     } else if (parser.isSet(grabOption) && preview != nullptr) {
