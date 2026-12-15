@@ -43,12 +43,25 @@ Item {
         case "zoom": return "zoom"
         case "filter": return "filter"
         case "annotation": return "overlay"
-        case "transition":
+        case "transition": return "clip:transition"
         case "motion": return "clip:video"
         case "template": return "template"
         case "composite": return "composite"
         }
         return ""
+    }
+    // How long it is on the timeline, seconds, when known (0: not known), so a clip that would overlap others
+    // goes on a track beside them, and a filter attached to a clip shows how far it runs.
+    function lengthOf(p) {
+        switch (p.kind) {
+        case "media":
+            // A picture is put in for 5 s, as ProjectController::clipParams does.
+            if (p.media.kind === "" && /\.(png|jpe?g|bmp|gif|webp|tiff?)$/i.test(p.media.path || "")) return 5
+            return p.media.kind === "" ? (p.media.duration > 0 ? p.media.duration : 5) : p.media.kind === "model" ? 5 : 0
+        case "filter": return p.args.duration !== undefined ? p.args.duration : 5
+        case "annotation": return p.annotation === "title" || p.annotation === "lower-third" ? 4 : 3
+        }
+        return 0
     }
     // Whether it follows the pointer on the picture (else it goes at the playhead, wherever it is let go).
     function positioned(p) {
@@ -91,7 +104,7 @@ Item {
         local = inside(timeline, scene)
         if (local !== null) {
             setZone("timeline")
-            const h = timeline.dropTargetAt(local.x, local.y, need(payload))
+            const h = timeline.dropTargetAt(local.x, local.y, need(payload), lengthOf(payload))
             timeline.dropHint = h
             valid = h.ok
             reason = h.ok ? "" : payload.kind === "composite" ? qsTr("The project already has a composite divider")
@@ -124,7 +137,8 @@ Item {
         let id = ""
         if (zone === "timeline" && valid) {
             const h = timeline.dropHint
-            id = perform({ canvas: false, at: h.at, track: h.track, newTrackAt: h.newTrackAt, clip: h.clip, edge: h.edge })
+            id = perform({ canvas: false, at: h.at, track: h.track, newTrackAt: h.newTrackAt, clip: h.clip, edge: h.edge,
+                          attach: h.attach === true, seconds: h.seconds || 0 })
         } else if (zone === "canvas") {
             if (positioned(payload)) {
                 // Where the pointer is now, not where the last trial was.
@@ -226,13 +240,13 @@ Item {
             if (w.canvas) {
                 if (p.media.kind === "" && p.media.video) {
                     // On top of the picture: half size where it was let go, or the whole frame when nothing shows there.
-                    where.newTrackAt = timeline.compositeAt()
+                    where.newTrackAt = timeline.pictureTop()
                     const over = videoAt(w.at) !== null
                     where.x = over ? w.x : 960
                     where.y = over ? w.y : 540
                     where.scale = over ? 0.5 : 1
                 } else if (p.media.kind === "" ) {
-                    where.newTrackAt = timeline.compositeAt()
+                    where.newTrackAt = timeline.pictureTop()
                 } else if (p.media.kind === "model") {
                     where.x = w.x
                     where.y = w.y
@@ -256,6 +270,8 @@ Item {
             return idOf(project.run("zoom.add", a))
         }
         case "filter": {
+            if (!w.canvas && w.attach === true)
+                return idOf(project.run("filter.attach", Object.assign({ clip: w.clip, start: w.at, duration: 5 }, p.args)))
             const a = Object.assign({ start: w.at, duration: 5 }, p.args)
             const t = w.canvas ? "" : trackFor("filter", w)
             if (t !== "") a.track = t
@@ -274,7 +290,7 @@ Item {
             const c = w.canvas ? videoAt(w.at) : { id: w.clip, edge: w.edge }
             if (c === null || c.id === "") return ""
             if (p.kind === "motion") return project.run("clip.motion-preset", { clip: c.id, preset: p.preset }) ? c.id : ""
-            return project.applyTransition(c.id, c.edge, p.entry, 0) ? c.id : ""
+            return project.applyTransition(c.id, c.edge, p.entry, w.canvas ? 0 : (w.seconds || 0)) ? c.id : ""
         }
         case "template":
             return project.addTemplate(p.layout, w.at, Math.max(3, project.duration - w.at))

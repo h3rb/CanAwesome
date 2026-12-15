@@ -62,7 +62,7 @@ Rectangle {
             const entry = g === "Entrances & exits"
             out.push({ name: entry ? entrances : qsTr("Transitions: %1").arg(g), icon: entry ? "entrances" : "transitions",
                        tip: entry ? qsTr("Drop on the start or the end of a clip: how it comes in or goes out")
-                                  : qsTr("Drop on the start or the end of a video clip"),
+                                  : qsTr("Drop on the start or the end of a video clip, or where two video clips overlap"),
                        items: catalog.filter(e => e.group === g).map(e => ({ kind: "transition", label: e.name, tip: e.tip, icon: entry ? "entrances" : "transitions", entry: e })) })
         }
         out.push({ name: qsTr("Templates"), icon: "templates", tip: qsTr("Several pictures in set places: the clips under the playhead fill them"),
@@ -78,11 +78,11 @@ Rectangle {
             if (p.duration !== undefined) args.duration = p.duration
             return { kind: "filter", label: p.name, tip: p.tip, icon: p.group === "Particles" ? "particles" : "effects", args: args }
         }
-        out.push({ name: qsTr("Fades (whole picture)"), icon: "composite", tip: qsTr("Over everything: best on a track under the composite divider"),
+        out.push({ name: qsTr("Fades (whole picture)"), icon: "composite", tip: qsTr("On the Filters track: over everything. On a video clip: that clip only, attached to it"),
                    items: project.filterPresets.filter(p => p.group === "Fades").map(preset) })
-        out.push({ name: qsTr("Looks"), icon: "effects", tip: qsTr("Ready-made looks: a few filters together"),
+        out.push({ name: qsTr("Looks"), icon: "effects", tip: qsTr("Ready-made looks: a few filters together. Drop on a video clip to attach to it, or on the Filters track for the whole picture"),
                    items: project.filterPresets.filter(p => p.group === undefined || p.group === "").map(preset) })
-        out.push({ name: qsTr("Filters"), icon: "colour", tip: qsTr("One filter to build on"),
+        out.push({ name: qsTr("Filters"), icon: "colour", tip: qsTr("One filter to build on. Drop on a video clip to attach to it, or on the Filters track for the whole picture"),
                    items: project.filterTypes.filter(t => t.group !== "Particles" && t.group !== "Transition")
                               .map(t => ({ kind: "filter", label: t.label, tip: t.tip, icon: "colour", args: { filters: [{ type: t.type }], name: t.label } })) })
         out.push({ name: qsTr("Particles"), icon: "particles", tip: qsTr("Dust, snow, sparks, smoke and more"),

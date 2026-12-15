@@ -133,3 +133,103 @@ TEST_CASE("decolor and transition filters, and model and template annotations, a
     const Json saved = p.toJson();
     CHECK(Project::fromJson(saved).toJson() == saved);
 }
+
+TEST_CASE("filters attached to a video clip go where it goes", "[core][modifiers]")
+{
+    Project p;
+    CommandBus bus;
+    addTimelineCommands(bus, p);
+    const auto m = bus.execute("media.add", {{"path", "screen.mkv"}, {"duration", 20.0}})["id"].get<std::string>();
+    const auto t = bus.execute("track.add", {{"name", "Screen"}})["id"].get<std::string>();
+    const auto c = bus.execute("clip.add", {{"track", t}, {"media", m}, {"start", 2.0}, {"duration", 10.0}})["id"].get<std::string>();
+    const Json gray = Json::array({{{"type", "grayscale"}}});
+
+    // Only video clips take them, and only where the clip plays.
+    CHECK(refused(bus, "filter.attach", {{"clip", c}, {"start", 13.0}, {"filters", gray}}));
+    const Json f = bus.execute("filter.attach", {{"clip", c}, {"start", 4.0}, {"duration", 20.0}, {"filters", gray}, {"name", "Gray"}});
+    const std::string id = f["id"].get<std::string>();
+    CHECK(f["clip"] == c);
+    CHECK(f["start"].get<double>() == 4.0);
+    CHECK(f["params"]["scope"] == "layer");
+
+    // As the renderer sees it: a layer filter on the clip's track, cut off where the project ends.
+    auto all = attachedFilters(p);
+    REQUIRE(all.size() == 1);
+    CHECK(all[0].start == 4'000'000);
+    CHECK(all[0].duration == 8'000'000);
+    CHECK(all[0].params["target"] == 0);
+
+    // Moving the clip moves it.
+    bus.execute("clip.move", {{"clip", c}, {"start", 5.0}});
+    CHECK(attachedFilters(p)[0].start == 7'000'000);
+    // Trimming the clip's start past it cuts it where it was.
+    bus.execute("clip.trim", {{"clip", c}, {"edge", "start"}, {"to", 8.0}});
+    all = attachedFilters(p);
+    CHECK(all[0].start == 8'000'000);
+    CHECK(p.tracks[0].clips[0].params["attached"][0]["duration"].get<double>() == 19.0);
+
+    // It moves and trims on its own, along its clip, and changes like a filter clip.
+    bus.execute("clip.move", {{"clip", id}, {"start", 9.0}});
+    CHECK(attachedFilters(p)[0].start == 9'000'000);
+    CHECK(refused(bus, "clip.move", {{"clip", id}, {"start", 16.0}}));
+    CHECK(refused(bus, "clip.move", {{"clip", id}, {"start", 9.0}, {"track", t}}));
+    bus.execute("clip.trim", {{"clip", id}, {"edge", "end"}, {"to", 10.0}});
+    CHECK(attachedFilters(p)[0].duration == 1'000'000);
+    bus.execute("filter.set", {{"clip", id}, {"name", "Grey"}, {"scope", "frame"}});
+    CHECK(attachedFilters(p)[0].params["name"] == "Grey");
+    CHECK(attachedFilters(p)[0].params["scope"] == "layer");
+
+    // A split leaves it on the half it starts in; the other half gets the ones that start there.
+    bus.execute("filter.attach", {{"clip", c}, {"start", 13.0}, {"duration", 1.0}, {"filters", gray}});
+    const Json halves = bus.execute("clip.split", {{"clip", c}, {"at", 12.0}});
+    const Clip& left = p.tracks[0].clips[0];
+    const Clip& right = p.tracks[0].clips[1];
+    REQUIRE(left.params["attached"].size() == 1);
+    REQUIRE(right.params["attached"].size() == 1);
+    CHECK(left.params["attached"][0]["id"] == id);
+    CHECK(right.params["attached"][0]["start"].get<double>() == 1.0);
+
+    // A copy's filters get ids of their own.
+    const Json copy = bus.execute("clip.duplicate", {{"clip", halves["right"]}, {"start", 15.0}});
+    std::set<std::string> ids;
+    for (const auto& a : attachedFilters(p)) ids.insert(a.id);
+    CHECK(ids.size() == 3);
+
+    // Saved and opened again as it was; deleting it leaves the clip.
+    const Json saved = p.toJson();
+    CHECK(Project::fromJson(saved).toJson() == saved);
+    bus.execute("clip.delete", {{"clip", id}});
+    CHECK(!p.tracks[0].clips[0].params.contains("attached"));
+    CHECK(p.tracks[0].clips.size() == 3);
+    CHECK(attachedFilters(p).size() == 2);
+}
+
+TEST_CASE("the whole-picture filter track stays over the picture", "[core][modifiers]")
+{
+    Project p;
+    CommandBus bus;
+    addTimelineCommands(bus, p);
+    bus.execute("track.add", {{"name", "Screen"}});
+    bus.execute("filter.add", {{"start", 0.0}, {"filters", Json::array({{{"type", "grayscale"}}})}});
+    REQUIRE(p.tracks.size() == 2);
+    CHECK(p.tracks[1].kind == "filter");
+    CHECK(p.tracks[1].whole);
+    CHECK(p.pictureTop() == 1);
+
+    // New tracks go in under it, so its filters still change everything.
+    CHECK(bus.execute("track.add", {{"name", "Webcam"}})["index"] == 1);
+    bus.execute("annotation.add", {{"kind", "arrow"}, {"start", 0.0}});
+    CHECK(p.tracks.back().whole);
+    CHECK(p.tracks[2].kind == "overlay");
+    // A zoom goes over it.
+    bus.execute("zoom.add", {{"start", 0.0}});
+    CHECK(p.tracks.back().kind == "zoom");
+    CHECK(p.pictureTop() == 3);
+
+    // A project from before: the filter track on top is the one.
+    Json old = p.toJson();
+    for (auto& t : old["tracks"]) t.erase("whole");
+    const Project opened = Project::fromJson(old);
+    CHECK(opened.tracks[3].whole);
+    CHECK(std::count_if(opened.tracks.begin(), opened.tracks.end(), [](const Track& t) { return t.whole; }) == 1);
+}
