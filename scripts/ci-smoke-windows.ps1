@@ -90,11 +90,17 @@ $gif = Join-Path $Work "out.gif"
 $r = Invoke-Check "export-gif" $gui @("--export", $gif, "--export-size", "480x270", "--export-fps", "10", $a)
 Report "export gif" ($r.code -eq 0 -and (Test-Path $gif) -and (Get-Item $gif).Length -gt 0) "exit $($r.code)"
 
-# 6. MP4 export through the encoder the app picks when there is no GPU (Media Foundation).
+# 6. MP4 export. It needs a hardware video encoder; a machine without one (CI runners, most VMs) must refuse
+#    with a clear message rather than crash or write a broken file.
 $mp4 = Join-Path $Work "out.mp4"
 $r = Invoke-Check "export-mp4" $gui @("--export", $mp4, "--export-size", "1280x720", "--export-fps", "30", $a)
-$probe = if (Test-Path $mp4) { & (Join-Path $ffbin "ffprobe.exe") -v error -show_entries format=duration -of csv=p=0 $mp4 } else { "" }
-Report "export mp4" ($r.code -eq 0 -and $probe -and [math]::Abs([double]$probe - 30) -lt 1) "exit $($r.code), $probe s"
+if ($r.code -eq 0) {
+    $probe = & (Join-Path $ffbin "ffprobe.exe") -v error -show_entries format=duration -of csv=p=0 $mp4
+    Report "export mp4" ($probe -and [math]::Abs([double]$probe - 30) -lt 1) "$probe s"
+} else {
+    $clear = $r.text -match "no video engine for hardware encoding|no hardware encoder"
+    Report "export mp4 refused clearly (no hardware encoder here)" $clear "exit $($r.code)"
+}
 
 $failed = @($results | Where-Object { -not $_.ok })
 Write-Host ""
