@@ -65,15 +65,16 @@ Dialog {
         const trimmed = Math.abs(length - c.duration) > 1e-6
         if (!moved && !trimmed) return
         const id = c.id
-        const before = project.undoCount()
+        // Tried as a whole: when either part is refused, nothing is left behind, not even in the history.
+        project.beginTrial()
         project.beginUndoGroup(qsTr("Change clip timing"))
         let ok = true
         if (moved) ok = project.run("clip.move", { clip: id, start: start }) !== undefined
         if (ok && trimmed) ok = project.run("clip.trim", { clip: id, edge: "end", to: start + length }) !== undefined
         project.endUndoGroup()
+        const why = project.error
+        project.endTrial(ok)
         if (!ok) {
-            const why = project.error
-            if (project.undoCount() > before) project.undo()
             problem.text = why
             open()
         }

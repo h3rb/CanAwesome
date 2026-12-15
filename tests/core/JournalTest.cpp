@@ -24,7 +24,7 @@ struct Session {
     {
         addTimelineCommands(bus, project);
         bus.setObserver([this](const std::string& kind, const std::string& name, const Json& params) {
-            if (bus.undoable(name)) journal.append(kind, name, params);
+            if (name.empty() || bus.undoable(name)) journal.append(kind, name, params); // "" : trial, keep, drop, commit
         });
     }
 };
@@ -80,6 +80,35 @@ TEST_CASE("replaying a journal gives back the project and its undo history", "[c
     }
     CHECK(undos == 4); // delete, move, split, add (replayed one by one, so the group is two steps)
     CHECK(r.project.tracks[0].clips.empty());
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("trials and commits replay, so the redo steps come back as they were", "[core][journal][history]")
+{
+    const auto path = tempJournal("trial");
+    Json finalState;
+    {
+        Session s;
+        s.bus.execute("media.add", {{"path", "a.mkv"}, {"duration", 10.0}});
+        s.bus.execute("track.add", {});
+        s.journal.start(path, s.project.toJson(), {});
+        s.bus.execute("clip.add", {{"track", "t2"}, {"media", "m1"}, {"start", 0}});
+        s.bus.execute("clip.move", {{"clip", "c3"}, {"start", 2.0}});
+        s.bus.execute("clip.move", {{"clip", "c3"}, {"start", 4.0}});
+        s.bus.jumpTo(3); // media, track and clip kept; both moves undone
+        s.bus.beginTrial();
+        s.bus.execute("clip.move", {{"clip", "c3"}, {"start", 9.0}});
+        s.bus.endTrial(false); // the moves can still come back
+        s.bus.jumpTo(4);
+        CHECK(s.bus.commitUndos() == 1);
+        finalState = s.project.toJson();
+    }
+    Session r;
+    const auto replayed = Journal::replay(path, r.project, r.bus);
+    CHECK(replayed.skipped == 0);
+    CHECK(r.project.toJson() == finalState);
+    CHECK(r.bus.undoCount() == 2); // the journal's base already has the media and track
+    CHECK_FALSE(r.bus.canRedo());
     std::filesystem::remove(path);
 }
 

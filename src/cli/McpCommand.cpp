@@ -148,6 +148,27 @@ private:
                              {"description", std::string(extra[0] == 'u' ? "Take back the last edit" : "Make the last undone edit again")},
                              {"inputSchema", {{"type", "object"}, {"properties", Json::object()}}}});
         }
+        // The history sidebar's own actions, so an agent can do what the person can there.
+        names_["history_list"] = "history.list";
+        tools.push_back({{"name", "history_list"},
+                         {"title", "history.list"},
+                         {"description", "This session's edits, oldest first: {kept, steps: [{label, at (ms since 1970), agent, done}]}. "
+                                         "Steps with done false are undone and can come back with history_jump until history_commit"},
+                         {"inputSchema", {{"type", "object"}, {"properties", Json::object()}}},
+                         {"annotations", {{"readOnlyHint", true}}}});
+        names_["history_jump"] = "history.jump";
+        tools.push_back({{"name", "history_jump"},
+                         {"title", "history.jump"},
+                         {"description", "Undo or redo until exactly `kept` steps of history_list are done"},
+                         {"inputSchema", {{"type", "object"},
+                                          {"properties", {{"kept", {{"type", "integer"}, {"minimum", 0}}}}},
+                                          {"required", Json::array({"kept"})}}}});
+        names_["history_commit"] = "history.commit";
+        tools.push_back({{"name", "history_commit"},
+                         {"title", "history.commit"},
+                         {"description", "Forget the undone steps, so they can no longer be redone"},
+                         {"inputSchema", {{"type", "object"}, {"properties", Json::object()}}},
+                         {"annotations", {{"destructiveHint", true}}}});
         return {{"tools", tools}};
     }
 

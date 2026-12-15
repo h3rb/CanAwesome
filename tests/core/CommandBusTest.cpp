@@ -163,3 +163,89 @@ TEST_CASE("describe lists every command with its schema, for agents", "[core][co
     CHECK(d[1]["undoable"] == false);
     CHECK(d[2]["summary"] == "Rename clip");
 }
+
+TEST_CASE("the history jumps to a kept step and forward again until committed", "[core][commands][history]")
+{
+    Model m;
+    CommandBus bus;
+    addCommands(bus, m);
+    std::vector<std::string> log;
+    bus.setStepObserver([&](const std::string& kind, const std::string& label) { log.push_back(kind + " " + label); });
+    bus.execute("clip.add", {{"name", "a"}});
+    bus.setSource("agent");
+    bus.execute("clip.add", {{"name", "b"}});
+    bus.setSource("");
+    bus.execute("clip.add", {{"name", "c"}});
+
+    Json steps = bus.steps();
+    REQUIRE(steps.size() == 3);
+    CHECK(steps[1]["agent"] == true);
+    CHECK(steps[0]["agent"] == false);
+    CHECK(steps[2]["at"].get<std::int64_t>() > 0);
+
+    bus.jumpTo(1); // "a" is the last kept step
+    CHECK(m.clips == std::vector<std::string>{"a"});
+    steps = bus.steps();
+    REQUIRE(steps.size() == 3);
+    CHECK(steps[0]["done"] == true);
+    CHECK(steps[1]["done"] == false);
+    CHECK(steps[2]["done"] == false);
+    CHECK(steps[1]["agent"] == true); // in redo order, still marked
+
+    bus.jumpTo(3); // and forward again
+    CHECK(m.clips == std::vector<std::string>{"a", "b", "c"});
+    bus.jumpTo(0);
+    CHECK(m.clips.empty());
+    bus.jumpTo(2);
+    CHECK(m.clips == std::vector<std::string>{"a", "b"});
+    CHECK_THROWS_AS(bus.jumpTo(4), CommandError);
+
+    log.clear();
+    CHECK(bus.commitUndos() == 1);
+    CHECK(log == std::vector<std::string>{"commit 1"});
+    CHECK(bus.steps().size() == 2);
+    CHECK_FALSE(bus.canRedo());
+    CHECK(bus.commitUndos() == 0);
+}
+
+TEST_CASE("a dropped trial leaves no trace, and keeps the redo steps", "[core][commands][history]")
+{
+    Model m;
+    CommandBus bus;
+    addCommands(bus, m);
+    std::vector<std::string> log;
+    std::vector<std::string> kinds;
+    bus.setStepObserver([&](const std::string& kind, const std::string& label) { log.push_back(kind + " " + label); });
+    bus.setObserver([&](const std::string& kind, const std::string&, const Json&) { kinds.push_back(kind); });
+    bus.execute("clip.add", {{"name", "a"}});
+    bus.execute("clip.add", {{"name", "b"}});
+    bus.undo(); // "b" can come back
+    log.clear();
+    kinds.clear();
+
+    bus.beginTrial();
+    bus.execute("clip.add", {{"name", "trial"}});
+    CHECK(m.clips == std::vector<std::string>{"a", "trial"});
+    CHECK(bus.undoCount() == 2);       // counted while it is tried
+    CHECK(bus.steps().size() == 2);    // but the history shows a, and b undone
+    CHECK(bus.steps()[1]["label"] == "Add clip");
+    CHECK(bus.steps()[1]["done"] == false);
+    CHECK_THROWS_AS(bus.jumpTo(0), CommandError);
+    bus.endTrial(false);
+    CHECK(m.clips == std::vector<std::string>{"a"});
+    CHECK(log.empty());
+    CHECK(kinds == std::vector<std::string>{"trial", "execute", "drop"});
+    REQUIRE(bus.canRedo());
+    bus.redo();
+    CHECK(m.clips == std::vector<std::string>{"a", "b"});
+
+    // Kept: an ordinary step, which clears the redo stack as any change does.
+    bus.undo();
+    log.clear();
+    bus.beginTrial();
+    bus.execute("clip.add", {{"name", "kept"}});
+    bus.endTrial(true);
+    CHECK(log == std::vector<std::string>{"do Add clip"});
+    CHECK_FALSE(bus.canRedo());
+    CHECK(m.clips == std::vector<std::string>{"a", "kept"});
+}
