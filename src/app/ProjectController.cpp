@@ -182,7 +182,9 @@ ProjectController::ProjectController(QObject* parent) : QObject(parent), prober_
         // A command's summary can run on ("Change a clip's volume (1 as recorded...), its fade..."): its first phrase.
         std::string shortLabel = label.substr(0, std::min({label.find(" ("), label.find(": "), label.find(", "), label.find(". ")}));
         if (shortLabel.size() > 80) shortLabel = shortLabel.substr(0, 77) + "...";
-        project_.history.push_back({{"at", QDateTime::currentDateTime().toString(Qt::ISODate).toStdString()}, {"kind", kind}, {"label", shortLabel}});
+        core::Json entry = {{"at", QDateTime::currentDateTime().toString(Qt::ISODate).toStdString()}, {"kind", kind}, {"label", shortLabel}};
+        if (!actingAgent_.empty()) entry["agent"] = actingAgent_; // done by an agent, not the person
+        project_.history.push_back(std::move(entry));
         if (project_.history.size() > core::Project::kMaxHistory)
             project_.history.erase(project_.history.begin(), project_.history.begin() + static_cast<std::ptrdiff_t>(project_.history.size() - core::Project::kMaxHistory));
         emit historyChanged();
@@ -2278,7 +2280,8 @@ QVariantList ProjectController::history() const
     for (auto it = project_.history.rbegin(); it != project_.history.rend(); ++it) {
         out.push_back(QVariantMap{{QStringLiteral("at"), QString::fromStdString(it->value("at", std::string()))},
                                   {QStringLiteral("kind"), QString::fromStdString(it->value("kind", std::string("do")))},
-                                  {QStringLiteral("label"), QString::fromStdString(it->value("label", std::string()))}});
+                                  {QStringLiteral("label"), QString::fromStdString(it->value("label", std::string()))},
+                                  {QStringLiteral("agent"), QString::fromStdString(it->value("agent", std::string()))}});
     }
     return out;
 }

@@ -13,6 +13,8 @@ ApplicationWindow {
     property string hardware: "software"
     // --agent turns the agent socket on for this run, whatever the saved setting says.
     property bool agentSocket: false
+    // --agent-port N also turns on the network socket on that port for this run.
+    property int agentPort: 0
 
     visible: true
     color: "#121214"
@@ -45,6 +47,13 @@ ApplicationWindow {
         id: agentSettings
         category: "agent"
         property bool enabled: false
+        // Preferences > Agents > Network Security.
+        property bool network: false
+        property int port: 47800
+        property bool allowLocal: true
+        property string allowed: ""
+        property string token: ""
+        property bool tokenLocal: false
     }
     // Lines drawn over the preview only (never exported): thirds, safe areas, and what a vertical or square
     // cropped export keeps.
@@ -56,12 +65,20 @@ ApplicationWindow {
         property bool vertical: false
         property bool square: false
     }
-    // JSON-RPC for agents and canawesome-cli call: off unless switched on (toolbar) or --agent.
+    // JSON-RPC and MCP for agents and canawesome-cli: off unless switched on (toolbar, Preferences) or --agent.
     AgentServer {
         id: agent
         objectName: "agent"
         project: project
         enabled: window.agentSocket || agentSettings.enabled
+        network: window.agentPort > 0 || agentSettings.network
+        port: window.agentPort > 0 ? window.agentPort : agentSettings.port
+        allowLocal: agentSettings.allowLocal
+        allowed: agentSettings.allowed
+        token: agentSettings.token
+        tokenLocal: agentSettings.tokenLocal
+        // A token made when the network socket first starts is kept for next time.
+        onTokenChanged: if (token !== agentSettings.token) agentSettings.token = token
     }
     // Renders the timeline to a video file in the background (also export.start on the bus).
     ExportController {
@@ -1466,6 +1483,11 @@ ApplicationWindow {
                             ToolTip.visible: hovered
                             ToolTip.text: qsTr("Choose the key for anything CanAwesome does, and see which keys are taken")
                         }
+                        AgentPreferences {
+                            server: agent
+                            settings: agentSettings
+                            agentSocketForced: window.agentSocket
+                        }
                     }
                 }
             }
@@ -2265,8 +2287,11 @@ ApplicationWindow {
                         enabled: !window.agentSocket
                         onToggled: agentSettings.enabled = checked
                         ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Let local programs and AI agents edit this project through the command bus " +
-                                           "(canawesome-cli call). Only your user account can connect.\n%1").arg(agent.status)
+                        ToolTip.text: qsTr("Let local programs and AI agents edit, see and hear this project through the command bus " +
+                                           "(canawesome-cli call, canawesome-cli mcp). Only your user account can connect; the network " +
+                                           "socket is in Preferences > Agents > Network Security.\n%1%2")
+                                      .arg(agent.status)
+                                      .arg(agent.network ? "\n" + qsTr("Network: %1").arg(agent.networkStatus) : "")
                     }
                 }
             }

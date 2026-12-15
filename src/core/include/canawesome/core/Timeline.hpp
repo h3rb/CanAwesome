@@ -145,7 +145,8 @@ struct Project {
     // The teleprompter's window and script for this project (where it sits, its display, script, speed, size,
     // mirroring), as the app keeps them. Not an edit: no undo step. Empty: the app's preferred ones.
     Json teleprompter = Json::object();
-    // What was done to the project, oldest first: [{at (ISO 8601 time), kind ("do", "undo" or "redo"), label}].
+    // What was done to the project, oldest first: [{at (ISO 8601 time), kind ("do", "undo" or "redo"), label, and
+    // agent: the name of the agent that did it, when one did}].
     // Saved with it; undo never takes entries back out (an undo is an entry of its own).
     Json history = Json::array();
     static constexpr std::size_t kMaxHistory = 5000;
