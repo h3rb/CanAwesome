@@ -128,6 +128,7 @@ Pane {
         property bool minimize: false        // before the control deck: minimize while recording (read once)
         property string whileRecording: "unset" // "open", "deck" or "minimize"
         property string startOff: "{}" // the sources to start switched off, as a JSON object of keys
+        property string startVolume: "{}" // the audio sources' volumes to start at, by key (1 when missing)
         property bool addToTimeline: true   // before "When I stop" was a choice (read once)
         property int whenStopped: -1        // the index in whenStoppedBox; -1 until picked
         property alias fps: fpsBox.currentIndex
@@ -187,6 +188,15 @@ Pane {
         page.startOff = next
         saved.startOff = JSON.stringify(next)
     }
+    // The volume each microphone and computer audio starts at, by the same keys, set on the strip before recording.
+    property var startVolume: { try { return JSON.parse(saved.startVolume) } catch (e) { return {} } }
+    function setStartVolume(key, v) {
+        const next = Object.assign({}, page.startVolume)
+        if (Math.abs(v - 1) < 0.001) delete next[key]
+        else next[key] = v
+        page.startVolume = next
+        saved.startVolume = JSON.stringify(next)
+    }
 
     // What the Record strip shows before recording: the screen source, the ticked webcams and microphones,
     // and computer audio. Ticking a box bumps sourcesRev, so this follows the form.
@@ -231,6 +241,7 @@ Pane {
                 key = cam < cams.length ? cams[cam++].key : ""
             }
             if (key !== "" && page.startOff[key] === true) rec.setTrackOn(i, false)
+            if (key !== "" && page.startVolume[key] !== undefined) rec.setTrackVolume(i, page.startVolume[key])
         }
     }
 
@@ -1298,15 +1309,26 @@ Pane {
                                 on: live ? live.on !== false : plan ? page.startOff[plan.key] !== true : true
                                 levelDb: live && live.levelDb !== undefined ? live.levelDb : -120
                                 dropped: live && live.dropped !== undefined ? live.dropped : 0
-                                volume: live && live.volume !== undefined ? live.volume : 1
-                                adjustable: live !== null
-                                onVolumeMoved: v => rec.setTrackVolume(index, v)
+                                volume: live ? (live.volume !== undefined ? live.volume : 1)
+                                             : plan && page.startVolume[plan.key] !== undefined ? page.startVolume[plan.key] : 1
+                                // The slider sets the volume, and never switches the source on; all the way
+                                // down switches it off.
+                                onVolumeMoved: v => {
+                                    if (live) rec.setTrackVolume(index, v)
+                                    else if (plan) page.setStartVolume(plan.key, v)
+                                    if (v <= 0.001 && on) {
+                                        if (live) rec.setTrackOn(index, false)
+                                        else if (plan) page.setStartOff(plan.key, true)
+                                    }
+                                }
                                 enabled: !rec.saving
                                 tip: rec.recording
                                      ? (on ? qsTr("%1 is recording. Click to switch it off") : qsTr("%1 is off. Click to switch it on again")).arg(name)
                                      : (on ? qsTr("%1 starts on. Click to start it off: it records black or silence until you switch it on")
                                            : qsTr("%1 starts off, and records black or silence until you switch it on. Click to start it on")).arg(name)
                                 onClicked: {
+                                    // Switched on with the slider at the bottom: back to as captured, or it stays silent.
+                                    if (!on && audio && volume <= 0.001) volumeMoved(1)
                                     if (live) rec.setTrackOn(index, !on)
                                     else if (plan) page.setStartOff(plan.key, on)
                                 }
@@ -1409,16 +1431,21 @@ Pane {
         readonly property bool audio: kind === "mic" || kind === "system"
         property real levelDb: -120       // live meter, dBFS
         property real volume: 1           // 0 silent, 1 as captured, 2 twice as loud
-        property bool adjustable: false   // the slider works while recording
         property int dropped: 0           // the screen and webcams: frames dropped so far, shown once there are any
         readonly property bool showsDropped: !audio && dropped > 0
         signal volumeMoved(real value)
+        // Sets the volume from the slider, the wheel or the middle button, and shows the gain for a moment.
+        function moveVolume(v) {
+            v = Math.round(Math.max(0, Math.min(2, v)) * 20) / 20
+            gainReadout.show(v)
+            if (Math.abs(v - volume) > 0.0001 || v <= 0) volumeMoved(v)
+        }
         readonly property real meterRoom: audio ? 26 : 0
         implicitWidth: Math.min(160 + meterRoom, Math.max(72, chipLabel.implicitWidth + 16) + meterRoom)
         implicitHeight: 52
         rightPadding: meterRoom
         hoverEnabled: true
-        ToolTip.visible: hovered
+        ToolTip.visible: hovered && !chipVolume.hovered && !chipVolume.pressed
         ToolTip.delay: 400
         ToolTip.text: tip
         Accessible.name: name
@@ -1461,23 +1488,27 @@ Pane {
                 color: !chip.on ? "#52525b" : chip.levelDb > -3 ? "#ef4444" : chip.levelDb > -12 ? "#f5b942" : "#4ade80"
             }
         }
-        // The volume, from silent (bottom) to twice as loud (top); the mark is as captured.
+        // The volume, from silent (bottom) to twice as loud (top); the mark is as captured. It works before
+        // recording too (the volume to start at) and while the source is off: moving it never switches the
+        // source on, and all the way down switches it off. Its presses stay with it: the button does not toggle.
         Slider {
             id: chipVolume
             objectName: "chipVolume"
             visible: chip.audio
             orientation: Qt.Vertical
-            x: chip.width - chip.meterRoom + 9
-            y: 3
-            width: 14
-            height: chip.height - 6
-            padding: 3
+            x: chip.width - chip.meterRoom + 8
+            y: 2
+            width: chip.meterRoom - 9
+            height: chip.height - 4
+            padding: 4
             from: 0
             to: 2
             stepSize: 0.05
             value: chip.volume
-            enabled: chip.adjustable && chip.on && chip.enabled
-            onMoved: chip.volumeMoved(value)
+            enabled: chip.enabled
+            wheelEnabled: false // the chip's own wheel handler moves it, over the whole button
+            onMoved: chip.moveVolume(value)
+            onPressedChanged: gainReadout.show(value)
             background: Rectangle {
                 x: chipVolume.leftPadding + chipVolume.availableWidth / 2 - width / 2
                 y: chipVolume.topPadding
@@ -1495,16 +1526,75 @@ Pane {
                 width: 10
                 height: 10
                 radius: 5
-                color: !chipVolume.enabled ? "#52525b" : chipVolume.value > 1.001 ? "#f5b942" : chipVolume.pressed ? "#ffffff" : "#e4e4e7"
+                color: !chipVolume.enabled || !chip.on ? "#71717a"
+                     : chipVolume.value > 1.001 ? "#f5b942" : chipVolume.pressed ? "#ffffff" : "#e4e4e7"
             }
             hoverEnabled: true
-            ToolTip.visible: hovered || pressed
+            ToolTip.visible: (hovered || pressed) && !gainReadout.visible
             ToolTip.delay: 300
-            ToolTip.text: chip.adjustable ? qsTr("%1 volume: %2 %. Double-click to set it back to 100 %").arg(chip.name).arg(Math.round(value * 100))
-                                          : qsTr("%1 volume, once recording starts").arg(chip.name)
+            ToolTip.text: qsTr("%1 volume: %2 %. Drag or scroll to change it, all the way down to switch it off; middle-click or double-click for 100 %")
+                          .arg(chip.name).arg(Math.round(value * 100))
             Accessible.name: qsTr("%1 volume").arg(chip.name)
             TapHandler {
-                onDoubleTapped: if (chipVolume.enabled) { chipVolume.value = 1; chip.volumeMoved(1) }
+                onDoubleTapped: if (chipVolume.enabled) chip.moveVolume(1)
+            }
+        }
+        // Over the whole button: the wheel moves the volume a step a notch, the middle button sets it back to
+        // as captured. Neither switches the source on or off, unless the wheel takes it to the bottom.
+        WheelHandler {
+            objectName: "chipWheel"
+            enabled: chip.audio && chip.enabled
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            property real rest: 0 // part notches, from touchpads and smooth wheels
+            onWheel: event => {
+                rest += event.angleDelta.y / 120
+                const steps = rest > 0 ? Math.floor(rest) : Math.ceil(rest)
+                if (steps === 0) return
+                rest -= steps
+                chip.moveVolume(chip.volume + steps * 0.05)
+            }
+        }
+        TapHandler {
+            objectName: "chipMiddle"
+            enabled: chip.audio && chip.enabled
+            acceptedButtons: Qt.MiddleButton
+            onTapped: chip.moveVolume(1)
+        }
+        // The gain, in dB, beside the icon while it changes; it fades out over a second.
+        Rectangle {
+            id: gainReadout
+            objectName: "chipGain"
+            visible: chip.audio && opacity > 0
+            opacity: 0
+            z: 2
+            x: chip.width - chip.meterRoom - width - 3
+            y: 4
+            width: gainText.implicitWidth + 8
+            height: gainText.implicitHeight + 2
+            radius: 4
+            color: "#cc111114"
+            property real shown: 1
+            function show(v) {
+                shown = v
+                fade.restart()
+            }
+            Label {
+                id: gainText
+                anchors.centerIn: parent
+                font.pixelSize: 11
+                font.bold: true
+                color: gainReadout.shown > 1.001 ? "#f5b942" : gainReadout.shown <= 0 ? "#ef4444" : "#e4e4e7"
+                text: gainReadout.shown <= 0 ? qsTr("Off")
+                    : Math.abs(gainReadout.shown - 1) < 0.001 ? qsTr("0 dB")
+                    : qsTr("%1 dB").arg((gainReadout.shown > 1 ? "+" : "") + (20 * Math.log10(gainReadout.shown)).toFixed(1))
+            }
+            SequentialAnimation {
+                id: fade
+                PropertyAction { target: gainReadout; property: "opacity"; value: 1 }
+                PauseAnimation { duration: 400 }
+                // Held while the slider is down.
+                ScriptAction { script: if (chipVolume.pressed) fade.stop() }
+                NumberAnimation { target: gainReadout; property: "opacity"; to: 0; duration: 1000; easing.type: Easing.InQuad }
             }
         }
         contentItem: ColumnLayout {
