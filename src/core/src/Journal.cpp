@@ -117,6 +117,12 @@ Journal::Replayed Journal::replay(const std::filesystem::path& path, Project& pr
                 bus.undo();
             } else if (kind == "redo") {
                 bus.redo();
+            } else if (kind == "trial") {
+                bus.beginTrial();
+            } else if (kind == "keep" || kind == "drop") {
+                bus.endTrial(kind == "keep");
+            } else if (kind == "commit") {
+                (void)bus.commitUndos();
             } else {
                 break;
             }

@@ -87,12 +87,37 @@ public:
     void redo(); // throws CommandError NothingToRedo
     void clearHistory();
 
+    // The session's steps for the history sidebar, oldest first: the done ones, then the undone ones in the
+    // order redo would bring them back. [{label, at (ms since 1970, UTC), agent (an agent made it), done}].
+    // While a trial is open its steps are left out, and the undone steps it put aside are shown.
+    [[nodiscard]] Json steps() const;
+    // Undoes or redoes until exactly `kept` steps are done: the step clicked in the history is the last kept
+    // one, and the ones after it are undone but can still come back. Throws InvalidParams past the end,
+    // Failed while a trial is open.
+    void jumpTo(std::size_t kept);
+    // Forgets the undone steps, so they can no longer be redone (a new change does the same). Returns how many.
+    std::size_t commitUndos();
+
+    // A change tried out before the person decides (a drag from the sidebar over the picture). Steps
+    // recorded in a trial are undone by endTrial(false) as if never made: the redo stack they would have
+    // cleared comes back, and the history log never sees them. endTrial(true) keeps them as ordinary steps.
+    void beginTrial();
+    void endTrial(bool keep);
+    [[nodiscard]] bool inTrial() const;
+
+    // Who is making the next steps: "" for the person at the app, "agent" for the agent socket. Recorded
+    // with each step, for the robot mark in the history.
+    void setSource(std::string source);
+    [[nodiscard]] const std::string& source() const;
+
     // Called after every successful execute, undo and redo, with what happened: for the autosave journal,
-    // dirty flags and the UI. kind: "execute", "undo" or "redo".
+    // dirty flags and the UI. kind: "execute", "undo" or "redo"; and, with an empty name, "trial", "keep" and
+    // "drop" (beginTrial, endTrial) and "commit" (commitUndos), so a journal can replay them.
     using Observer = std::function<void(const std::string& kind, const std::string& name, const Json& params)>;
     void setObserver(Observer observer);
     // Called once per undo step: when one is recorded (a command, or a group when it ends), undone or redone,
-    // with its label. kind: "do", "undo" or "redo". For the project's history log.
+    // with its label. kind: "do", "undo" or "redo"; "commit" with the number of undone steps forgotten as the
+    // label. Steps made and dropped in a trial are never reported. For the project's history log.
     using StepObserver = std::function<void(const std::string& kind, const std::string& label)>;
     void setStepObserver(StepObserver observer);
 

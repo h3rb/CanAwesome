@@ -682,9 +682,14 @@ void AgentServer::dispatchOne(const Json& request, const QString& agent, std::fu
         return;
     }
     // Everything else runs on the bus now, as a click would, marked as this agent's in the undo history.
+    // Steps it makes carry the agent's mark (the robot in the history sidebar) and, in the log, its name.
+    core::CommandBus& bus = project_->bus();
+    const std::string before = bus.source();
+    bus.setSource("agent");
     project_->setActingAgent(agent);
-    std::optional<Json> reply = rpc::handle(project_->bus(), request);
+    std::optional<Json> reply = rpc::handle(bus, request);
     project_->setActingAgent(QString());
+    bus.setSource(before);
     if (method == "commands.list" && reply && reply->contains("result") && (*reply)["result"].is_array()) {
         Json& list = (*reply)["result"];
         for (const Json& m : AgentMedia::describe()) list.push_back(m);

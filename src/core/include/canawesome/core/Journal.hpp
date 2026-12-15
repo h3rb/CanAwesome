@@ -21,6 +21,10 @@ namespace canawesome::core {
 //   {"format":"canawesome-journal/0","meta":{...},"project":{...}}
 //   {"kind":"execute","name":"clip.move","params":{"clip":"c3","start":2.5}}
 //   {"kind":"undo","name":"clip.move","params":{...}}
+//   {"kind":"commit","name":"","params":{}}
+//
+// Lines with an empty name are the bus's own: "trial", "keep" and "drop" (CommandBus::beginTrial and
+// endTrial) and "commit" (CommandBus::commitUndos).
 //
 // Only undoable commands belong in a journal (the caller filters): replaying record.start would start
 // recording. Not thread-safe.
