@@ -10,7 +10,7 @@ FetchContent_Declare(Catch2
     FIND_PACKAGE_ARGS 3)
 FetchContent_MakeAvailable(Catch2)
 
-add_executable(canawesome_tests core/BuildInfoTest.cpp core/CommandBusTest.cpp core/TimelineTest.cpp core/ZoomTest.cpp core/AutoZoomTest.cpp core/CursorTest.cpp core/CaptionsTest.cpp core/TranscribeTest.cpp core/JournalTest.cpp core/RpcTest.cpp capture/FrameStatsTest.cpp capture/DesktopRegionTest.cpp
+add_executable(canawesome_tests core/BuildInfoTest.cpp core/CommandBusTest.cpp core/TimelineTest.cpp core/ZoomTest.cpp core/AutoZoomTest.cpp core/CursorTest.cpp core/CaptionsTest.cpp core/TranscribeTest.cpp core/JournalTest.cpp core/RpcTest.cpp core/McpTest.cpp capture/FrameStatsTest.cpp capture/DesktopRegionTest.cpp
     media/AudioSyncTest.cpp media/FrameSourceTest.cpp media/LimiterTest.cpp media/AudioMixerTest.cpp media/DenoiserTest.cpp media/PaletteTest.cpp media/GifWriterTest.cpp plugins/PluginTest.cpp recorder/SessionTest.cpp)
 target_link_libraries(canawesome_tests PRIVATE CanAwesome::core CanAwesome::capture CanAwesome::media CanAwesome::plugins CanAwesome::transcribe CanAwesome::recorder
     Catch2::Catch2WithMain)
@@ -27,6 +27,9 @@ endif()
 # Moving the app's data folder and unpacking plugins: app code that needs only Qt Core (found with the app).
 if(TARGET Qt6::Core)
     target_sources(canawesome_tests PRIVATE app/FolderMergeTest.cpp app/PluginPackageTest.cpp app/TeleprompterTextTest.cpp ${PROJECT_SOURCE_DIR}/src/app/PluginPackage.cpp ${PROJECT_SOURCE_DIR}/src/app/TeleprompterText.cpp)
+    # Who may use the agent network socket, and its HTTP (needs Qt Network, found with the app).
+    target_sources(canawesome_tests PRIVATE app/AgentAccessTest.cpp ${PROJECT_SOURCE_DIR}/src/app/AgentAccess.cpp)
+    target_link_libraries(canawesome_tests PRIVATE Qt6::Network)
     target_include_directories(canawesome_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
     target_link_libraries(canawesome_tests PRIVATE Qt6::Core Qt6::CorePrivate)
 endif()

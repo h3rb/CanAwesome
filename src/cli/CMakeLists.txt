@@ -18,5 +18,5 @@ if(WIN32 AND CANAWESOME_WITH_FFMPEG AND FFMPEG_ROOT)
     install(FILES ${_ffmpeg_dlls} DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 if(WIN32)
-    target_link_libraries(canawesome-cli PRIVATE shell32) # CommandLineToArgvW: UTF-8 arguments
+    target_link_libraries(canawesome-cli PRIVATE shell32 ws2_32) # CommandLineToArgvW: UTF-8 arguments; the network socket
 endif()

@@ -1,6 +1,6 @@
 # Commands
 
-Everything that changes a project goes through `core::CommandBus` (`src/core/include/canawesome/core/CommandBus.hpp`). The UI, the CLI and (later) the agent socket and MCP server call the same commands by name with JSON params, so anything a person can do, an agent can do and undo. Why: [decision 0017](../../2nd/decisions/0017%20Command%20bus.md).
+Everything that changes a project goes through `core::CommandBus` (`src/core/include/canawesome/core/CommandBus.hpp`). The UI, the CLI, the agent socket and the MCP server call the same commands by name with JSON params, so anything a person can do, an agent can do and undo. Why: [decision 0017](../../2nd/decisions/0017%20Command%20bus.md).
 
 ## Adding a command
 
@@ -250,9 +250,9 @@ The app's own actions (play, step a frame, jump to an edit, mark in and out, spl
 
 ## Agent socket
 
-Local programs and AI agents can drive a running app through the same bus. It's off by default. Switch it on with the "Agents" button in the Preview toolbar (remembered) or with `canawesome --agent` (this run only, and the app prints `agent: Listening on …` to stderr). The app then listens on the local socket `canawesome-agent`: a named pipe on Windows, a Unix socket in the temp folder elsewhere. Only the signed-in user's processes can connect. If another CanAwesome already answers on that name, the second one doesn't listen and says so. Why: [decision 0019](../../2nd/decisions/0019%20Agent%20socket.md).
+Local programs and AI agents can drive a running app through the same bus. It's off by default. Switch it on with the "Agents" button in the Preview toolbar or Preferences → Agents (remembered), or with `canawesome --agent` (this run only, and the app prints `agent: Listening on …` to stderr). The app then listens on the local socket `canawesome-agent`: a named pipe on Windows, a Unix socket in the temp folder elsewhere. Only the signed-in user's processes can connect. If another CanAwesome already answers on that name, the second one doesn't listen and says so. Why: [decision 0019](../../2nd/decisions/0019%20Agent%20socket.md).
 
-The protocol is JSON-RPC 2.0, one request per line, answered one line per request (`core::rpc::handleLine`, `src/core/include/canawesome/core/Rpc.hpp`). The method is a command name, and `params` are its params. Requests run on the GUI thread one at a time, exactly as a click would, so they show up in the UI, the undo history and the autosave journal. Notifications (no `id`) and batches work. There are extra methods: `commands.list` (each command's `name`, `summary`, `params` schema and whether it is `undoable`), `undo`, `redo`, and the history sidebar's own: `history.list` (`{kept, steps: [{label, at, agent, done}]}`), `history.jump` (`{kept}`: undo or redo until that many steps are done) and `history.commit` (`{committed}`: forget the undone steps).
+The protocol is JSON-RPC 2.0, one request per line, answered one line per request (`AgentServer`, `src/app/AgentServer.cpp`, on top of `core::rpc`, `src/core/include/canawesome/core/Rpc.hpp`). The method is a command name, and `params` are its params. Requests run on the GUI thread one at a time, exactly as a click would, so they show up in the UI, the undo history and the autosave journal. Notifications (no `id`) and batches work. There are extra methods: `commands.list` (each command's `name`, `summary`, `params` schema and whether it is `undoable`), `undo`, `redo`, and the history sidebar's own: `history.list` (`{kept, steps: [{label, at, agent, done}]}`), `history.jump` (`{kept}`: undo or redo until that many steps are done) and `history.commit` (`{committed}`: forget the undone steps). A request may carry a top-level `"agent": "name"` (the MCP client's name, or `canawesome-cli`); every undo step an agent records is marked `"agent": true` (the robot in the history sidebar), and the project's history log also keeps `"agentName": name`.
 
 | `error.code` | Meaning | `error.data.code` |
 |---|---|---|
@@ -262,8 +262,9 @@ The protocol is JSON-RPC 2.0, one request per line, answered one line per reques
 | -32602 | params don't match the schema | `invalid_params` |
 | -32000 | the command refused or failed (an overlap, a missing clip) | `failed` |
 | -32001 / -32002 | nothing to undo / redo | `nothing_to_undo` / `nothing_to_redo` |
+| -32003 | the network socket wants the access token (see below) | |
 
-`canawesome-cli call METHOD [PARAMS]` sends one request and prints the result. It exits with 0 for a result, 1 when the command was refused, and 2 when nothing is listening or the arguments are wrong.
+`canawesome-cli call METHOD [PARAMS]` sends one request and prints the result. It exits with 0 for a result, 1 when the command was refused, and 2 when nothing is listening or the arguments are wrong. `--host HOST[:PORT] --token TOKEN` (or `CANAWESOME_AGENT_HOST`, `CANAWESOME_AGENT_TOKEN`) use the network socket instead, e.g. from WSL or another computer. `--save DIR` writes the pictures and sound a result carries into DIR; without it they are left out of what is printed.
 
 ```sh
 canawesome-cli call --list
@@ -271,15 +272,42 @@ canawesome-cli call project.get
 canawesome-cli call clip.split '{"clip":"c3","at":1.5}'
 canawesome-cli call undo
 canawesome-cli call record.start '{"target":"display","fps":60}'
+canawesome-cli call look.frame '{"at":12.5,"width":1280}' --save shots
+canawesome-cli call listen.audio '{"from":10,"to":25}' --save sound
+canawesome-cli --host 172.20.0.1 --token "$TOKEN" call project.get   # from WSL
 ```
+
+### Seeing and hearing the project
+
+Four more methods render part of the timeline through the exporter (`AgentMedia`, `src/app/AgentMedia.cpp`) on a worker thread, so the window keeps going. They're listed in `commands.list` with the bus's commands, so the CLI and MCP have them too. Times are seconds.
+
+| Method | What it returns |
+|---|---|
+| `look.frame {at, width=960, height, format=png}` | the frame at `at`, as an export would show it |
+| `look.frames {from, to, count=8, width=640, format=jpg}` | `count` frames spread evenly from `from` (frame by frame when `count` covers the stretch) |
+| `listen.audio {from, to, quality=speech}` | the mix as a WAV: `speech` is 16 kHz mono, `full` 48 kHz stereo; at most 600 s |
+| `look.video {from, to, width=1280, fps=30, audio=true}` | an MP4 file, kept and its path returned; at most 600 s |
+
+Each takes `tracks: ["t2", ...]` or `clip: "c3"` to render only those, as recorded (without the project's look and zooms), `inline` (default true, false for `look.video`) to send the bytes as base64, and `save` to keep the file at a path (a folder for `look.frames`). The result has a `media` array of `{kind: image|audio|video, mimeType, data | path, at, width, height, seconds, bytes}`; files neither sent nor saved stay in a temporary folder that goes when the app ends. Files over 24 MB are kept, not sent.
+
+### The network socket
+
+Preferences → Agents → Network Security turns on a real-time socket on a TCP port (47800 by default; `canawesome --agent-port N` for one run), so an agent can connect straight to the app with no helper program to start. On one port it speaks:
+
+- **MCP** (streamable HTTP, JSON replies, no server-sent events): `POST /mcp`. Claude Code: `claude mcp add --transport http canawesome http://127.0.0.1:47800/mcp` (Preferences has a button that copies this, with the token header when one is needed). Sessions follow `Mcp-Session-Id`.
+- **JSON-RPC over HTTP**: `POST /rpc` with a request or batch.
+- **JSON-RPC lines**, as on the local socket, after `{"jsonrpc":"2.0","id":0,"method":"auth","params":{"token":"…","client":"name"}}` when the token is needed (canawesome-cli sends it).
+- `GET /` answers with the app's name, version and these paths.
+
+Who gets in: it listens on 127.0.0.1 and ::1 only, unless the allowed list names another computer (an address or subnet a line: `192.168.1.20`, `172.16.0.0/12` for WSL, `fd00::/8`), when it listens on every network and turns away any address not on the list. "Allow this computer" lets loopback in. Other computers always need the access token (`Authorization: Bearer <token>` on HTTP); this computer only with "Ask this computer for the access token too", for computers other people sign in to. A browser page is turned away unless it has the token (it sends `Origin`), and so is any HTTP request whose `Host` isn't an address or `localhost` (DNS rebinding). The token is 32 random bytes made the first time the socket starts and kept with the settings; **New** makes another. The connection isn't encrypted: keep other computers to networks you trust. Preferences shows the last connection turned away and why. Why: [decision 0036](../../2nd/decisions/0036%20Agent%20network%20socket.md).
 
 ## MCP server
 
-`canawesome-cli mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin and stdout, so MCP clients such as Claude Code or Claude Desktop can drive a running CanAwesome. It turns each command from `commands.list` into a tool, with `.` and `-` replaced by `_` (`clip.split` becomes `clip_split`, `project.add-files` becomes `project_add_files`), plus `undo`, `redo`, `history_list`, `history_jump` and `history_commit`. The tool's input schema is the command's params schema. A tool call goes to the agent socket on a fresh connection, so the app can start or restart while the client stays connected. A refused command comes back as a tool result with `isError: true` and the bus's message, which the model can read and correct.
+`canawesome-cli mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server on stdin and stdout, so MCP clients such as Claude Code or Claude Desktop can drive a running CanAwesome. The protocol is `core::mcp` (`src/core/include/canawesome/core/Mcp.hpp`), which the app's own `/mcp` endpoint shares, so both offer the same tools in the same way. It turns each command from `commands.list` into a tool, with `.` and `-` replaced by `_` (`clip.split` becomes `clip_split`, `project.add-files` becomes `project_add_files`, `look.frame` becomes `look_frame`), plus `undo`, `redo`, `history_list`, `history_jump` and `history_commit`. The tool's input schema is the command's params schema. A result's text is its JSON; pictures and sound in it (`look.*`, `listen.*`) come back as MCP image and audio content (audio as an embedded resource for clients older than 2025-03-26). A tool call goes to the agent socket on a fresh connection, so the app can start or restart while the client stays connected. A refused command comes back as a tool result with `isError: true` and the bus's message, which the model can read and correct.
 
 ```sh
 claude mcp add canawesome -- canawesome-cli mcp
 ```
 
-The app has to be running with agents allowed (`--agent`, or "Agents" on). Until it is, `tools/list` fails with a message saying so.
+The app has to be running with agents allowed (`--agent`, or "Agents" on). Until it is, `tools/list` fails with a message saying so. With the network socket on, the stdio server isn't needed: point the client at `http://127.0.0.1:47800/mcp` instead.
 

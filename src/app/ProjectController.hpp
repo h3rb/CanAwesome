@@ -82,7 +82,7 @@ class ProjectController : public QObject {
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
     Q_PROPERTY(QString undoText READ undoText NOTIFY changed)
     // The project's saved history log, newest first: [{at (ISO time), kind ("do", "undo", "redo", "commit"),
-    // label, agent}].
+    // label, agent (true: an agent made it), agentName (which one)}].
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
     // This session's undo steps for the history sidebar, oldest first: [{label, at (ms since 1970), agent, done}].
     // The done ones come first; the rest are undone and can come back (jumpTo) until committed (commitUndos).
@@ -291,6 +291,9 @@ public:
     QString journalPath() const { return journalPath_; }
 
     core::CommandBus& bus() { return bus_; }
+    // The agent whose request is running (AgentServer), or empty for the person: the undo steps it records
+    // carry its name in the history log ("agent": name), so the history can mark them.
+    void setActingAgent(const QString& name) { actingAgent_ = name.toStdString(); }
     const core::Project& project() const { return project_; }
 
 signals:
@@ -402,6 +405,7 @@ private:
     QString journalPath_;
     std::unique_ptr<QLockFile> lock_; // held while this run owns journalPath_
     bool replaying_ = false;
+    std::string actingAgent_; // setActingAgent
     QVariantList recoverable_;
     Waveforms waveforms_;
     Transcription transcription_;

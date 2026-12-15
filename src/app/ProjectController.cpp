@@ -221,6 +221,7 @@ ProjectController::ProjectController(QObject* parent) : QObject(parent), prober_
         const std::string shortLabel = kind == "commit" ? label : shortStepLabel(label);
         core::Json entry = {{"at", QDateTime::currentDateTime().toString(Qt::ISODate).toStdString()}, {"kind", kind}, {"label", shortLabel}};
         if (bus_.source() == "agent") entry["agent"] = true;
+        if (!actingAgent_.empty()) entry["agentName"] = actingAgent_; // which agent (its MCP client, canawesome-cli)
         project_.history.push_back(std::move(entry));
         if (project_.history.size() > core::Project::kMaxHistory)
             project_.history.erase(project_.history.begin(), project_.history.begin() + static_cast<std::ptrdiff_t>(project_.history.size() - core::Project::kMaxHistory));
@@ -2522,7 +2523,8 @@ QVariantList ProjectController::history() const
         out.push_back(QVariantMap{{QStringLiteral("at"), QString::fromStdString(it->value("at", std::string()))},
                                   {QStringLiteral("kind"), QString::fromStdString(it->value("kind", std::string("do")))},
                                   {QStringLiteral("label"), QString::fromStdString(it->value("label", std::string()))},
-                                  {QStringLiteral("agent"), it->value("agent", false)}});
+                                  {QStringLiteral("agent"), it->value("agent", false)},
+                                  {QStringLiteral("agentName"), QString::fromStdString(it->value("agentName", std::string()))}});
     }
     return out;
 }
