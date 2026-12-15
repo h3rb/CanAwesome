@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Entergalactic LC
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Hardware video encoder fed straight from capture textures. Qt-free.
+// Video encoder fed straight from capture textures: hardware where there is one, else a software fallback. Qt-free.
 #pragma once
 
 #include "canawesome/capture/Capture.hpp"
@@ -17,7 +17,8 @@ struct EncoderOptions {
     int height = 0;
     int fps = 120;               // nominal rate for rate control; timestamps stay variable
     std::string codec = "h264";  // h264 or hevc
-    std::string encoder = "auto"; // Windows: auto, nvenc, amf, mf. Linux: auto, vaapi, nvenc, software
+    std::string encoder = "auto"; // Windows: auto, nvenc, amf, mf, software. Linux: auto, vaapi, nvenc, software.
+                                  // auto tries the hardware encoders, then software (stats name ends "(software)").
     std::string convert = "auto"; // Linux VA-API: "auto" converts to NV12 on the GPU when it can, "cpu" forces swscale
     std::int64_t bitrate = 0;    // bits per second, 0 = picked from size and fps
     std::string title = "Screen"; // track name stored in the file
@@ -53,7 +54,8 @@ public:
     virtual ~VideoEncoder() = default;
     // device: the capture backend's native device (ID3D11Device*; unused on Linux). Throws std::runtime_error.
     virtual void open(const EncoderOptions& options, void* device) = 0;
-    // Called on the capture thread. Converts on the GPU and queues; never waits for the encoder.
+    // Called on the capture thread. Converts on the GPU (or queues a GPU copy for the software path) and
+    // queues; never waits for the encoder unless options.offline.
     // Returns false when the frame was dropped because the encoder is behind.
     virtual bool submit(const capture::VideoFrame& frame) = 0;
     // Drains the encoder and closes the file.

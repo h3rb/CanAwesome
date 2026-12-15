@@ -4,6 +4,8 @@
 // Regression: the NV12 output views were cached by array slice alone, but each FFmpeg surface is its own
 // texture at slice 0, so only the first surface was ever written and every other frame played as solid
 // green (all-zero NV12). Needs a GPU with a hardware H.264 encoder; skips where there is none (CI VMs).
+// The software path (staging texture, swscale, Media Foundation's or OpenH264's software encoder) runs
+// everywhere, CI runners included, and must give the same picture.
 #include "canawesome/media/Recording.hpp"
 #include "canawesome/media/Repair.hpp"
 #include "canawesome/media/VideoDecoder.hpp"
@@ -77,16 +79,17 @@ double meanLuma(const media::DecodedFrame& frame)
 
 } // namespace
 
-TEST_CASE("D3D11 encoder writes every frame, not just the first surface", "[media][gpu]")
-{
-    auto device = makeDevice();
-    if (!device) SKIP("no hardware D3D11 device");
+namespace {
 
+// Encodes 60 frames from three rotating grey sources and checks every one reached the file with its picture.
+// Returns false when `encoderName` cannot open here (the caller decides whether that is a skip).
+bool encodesEveryFrame(ID3D11Device* device, const std::string& encoderName, std::string& opened, std::string& error)
+{
     constexpr int kWidth = 320;
     constexpr int kHeight = 240;
     // Three source textures in rotation, as the capture frame pool hands them out, all mid grey.
     std::vector<winrt::com_ptr<ID3D11Texture2D>> sources;
-    for (int i = 0; i < 3; ++i) sources.push_back(makeGreyTexture(device.get(), kWidth, kHeight, 0.5f));
+    for (int i = 0; i < 3; ++i) sources.push_back(makeGreyTexture(device, kWidth, kHeight, 0.5f));
 
     const fs::path path = fs::temp_directory_path() / "canawesome-d3d11-encoder-test.mkv";
     fs::remove(path);
@@ -98,10 +101,15 @@ TEST_CASE("D3D11 encoder writes every frame, not just the first surface", "[medi
     options.width = kWidth;
     options.height = kHeight;
     options.fps = 120;
+    options.encoder = encoderName;
+    // The software encoders are slower than this loop: wait for room rather than drop frames. The hardware
+    // run keeps dropping allowed, so frames pile up and FFmpeg must hand out several surfaces.
+    options.offline = encoderName == "software";
     try {
-        encoder->open(options, device.get());
+        encoder->open(options, device);
     } catch (const std::exception& e) {
-        SKIP(std::string("no hardware encoder: ") + e.what());
+        error = e.what();
+        return false;
     }
 
     // Submitted back to back, faster than the encoder drains, so FFmpeg must hand out several surfaces.
@@ -120,6 +128,8 @@ TEST_CASE("D3D11 encoder writes every frame, not just the first surface", "[medi
     }
     encoder->finish();
     const auto stats = encoder->stats();
+    opened = stats.encoderName;
+    INFO("encoder " << stats.encoderName);
     REQUIRE(stats.submitted >= 3); // enough frames to need more than one surface
 
     media::DecoderOptions decoderOptions;
@@ -136,6 +146,29 @@ TEST_CASE("D3D11 encoder writes every frame, not just the first surface", "[medi
     CHECK(decoded == stats.submitted);
     decoder.reset();
     fs::remove(path);
+    return true;
+}
+
+} // namespace
+
+TEST_CASE("D3D11 encoder writes every frame, not just the first surface", "[media][gpu]")
+{
+    auto device = makeDevice();
+    if (!device) SKIP("no hardware D3D11 device");
+    std::string opened, error;
+    if (!encodesEveryFrame(device.get(), "auto", opened, error)) SKIP(std::string("no video encoder: ") + error);
+}
+
+// The fallback for PCs without a hardware encoder: forced here so it runs on every machine.
+TEST_CASE("the software encoder writes every frame with its picture", "[media]")
+{
+    auto device = makeDevice();
+    if (!device) SKIP("no D3D11 device");
+    std::string opened, error;
+    const bool ok = encodesEveryFrame(device.get(), "software", opened, error);
+    INFO(error);
+    REQUIRE(ok);
+    CHECK(opened.find("(software)") != std::string::npos);
 }
 
 TEST_CASE("a recording's webcam track is found, in step, and copied into a file of its own", "[media][gpu]")

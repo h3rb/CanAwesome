@@ -39,6 +39,7 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 
 ### Fixed
 
+- MP4 export and recording work on a PC without a hardware video encoder (a virtual machine, a remote desktop, an older or basic graphics card): CanAwesome encodes in software instead, with Windows' own H.264 encoder or OpenH264. It is slower than a graphics card's encoder, and a recording at a high frame rate may drop frames, but nothing refuses. The export message names the encoder, marked "(software)". HEVC still needs a hardware encoder or Windows' HEVC Video Extensions.
 - On a PC whose graphics have no hardware video encoder (such as a virtual machine), recording now reports that instead of failing with an unknown error.
 - The region picker opened on the main display whichever display was chosen.
 - A region picked on one display while another was chosen recorded the pointer over a black picture.

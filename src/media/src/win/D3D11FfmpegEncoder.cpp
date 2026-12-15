@@ -3,10 +3,18 @@
 // Zero-copy hardware encode on Windows: capture texture (BGRA) -> D3D11 video processor -> NV12 texture
 // from an FFmpeg D3D11 frame pool -> NVENC / AMF / Media Foundation. Pixels never leave the GPU.
 //
+// Software fallback, for PCs with no hardware encoder or no video engine at all (VMs, CI runners, Microsoft
+// Basic Render Driver): the capture texture is copied into a CPU-readable staging texture on the capture
+// thread (a GPU copy, nothing waits), then the encoder thread reads it back, converts with libswscale and
+// encodes with Microsoft's software H.264 encoder (Media Foundation, licensed with Windows) or, where that is
+// missing (Windows N, Server without Media Foundation), OpenH264. Both come with the LGPL FFmpeg build; x264
+// would make the bundle GPL. HEVC has no software fallback: no LGPL encoder for it ships with FFmpeg.
+//
 // Why FFmpeg over driving Media Foundation directly: one API for all three vendors plus muxing, the same
 // library the editor needs for import and export, and the same code shape as VA-API on Linux.
 // The NV12 conversion runs on the GPU's video engine so every encoder gets the format it handles natively.
 #include "canawesome/media/VideoEncoder.hpp"
+#include "../ffmpeg/FitScaler.hpp"
 #include "../ffmpeg/Muxer.hpp"
 
 #include <windows.h>
@@ -52,10 +60,14 @@ void check(int code, const char* what)
     }
 }
 
-struct FrameDeleter {
-    void operator()(AVFrame* f) const { av_frame_free(&f); }
+// One frame waiting for the encoder: a D3D11 NV12 frame (hardware path), or a staging texture holding the
+// crop in BGRA, read back on the encoder thread (software path).
+struct Queued {
+    FramePtr frame;
+    winrt::com_ptr<ID3D11Texture2D> staging;
+    capture::Rect crop; // inside staging
+    std::int64_t pts = 0;
 };
-using FramePtr = std::unique_ptr<AVFrame, FrameDeleter>;
 
 class D3D11FfmpegEncoder final : public VideoEncoder {
 public:
@@ -81,37 +93,30 @@ public:
         options_.height &= ~1;
         device_.copy_from(static_cast<ID3D11Device*>(device));
         device_->GetImmediateContext(context_.put());
-        // A display adapter without a video engine (Microsoft Basic Render Driver on VMs and CI runners) has
-        // neither; say so as the std::runtime_error callers expect, not as a winrt::hresult_error.
-        videoDevice_ = device_.try_as<ID3D11VideoDevice>();
-        videoContext_ = context_.try_as<ID3D11VideoContext>();
-        if (!videoDevice_ || !videoContext_) {
-            throw std::runtime_error("this graphics adapter has no video engine for hardware encoding");
+        const std::string& e = options_.encoder;
+        if (e != "auto" && e != "nvenc" && e != "amf" && e != "mf" && e != "software") {
+            throw std::runtime_error("unknown --encoder " + e + " (auto, nvenc, amf, mf, software)");
         }
-
-        deviceRef_ = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
-        auto* devCtx = reinterpret_cast<AVHWDeviceContext*>(deviceRef_->data);
-        auto* d3dCtx = static_cast<AVD3D11VADeviceContext*>(devCtx->hwctx);
-        d3dCtx->device = device_.get();
-        device_->AddRef(); // FFmpeg releases it
-        check(av_hwdevice_ctx_init(deviceRef_), "hwdevice init");
-        d3dLock_ = d3dCtx;
-
-        framesRef_ = av_hwframe_ctx_alloc(deviceRef_);
-        auto* frames = reinterpret_cast<AVHWFramesContext*>(framesRef_->data);
-        frames->format = AV_PIX_FMT_D3D11;
-        frames->sw_format = AV_PIX_FMT_NV12;
-        frames->width = options_.width;
-        frames->height = options_.height;
-        // 0 = one texture per surface, allocated on demand and recycled. A fixed pool is a texture array,
-        // and NVIDIA's driver refuses NV12 arrays that can be render targets (E_INVALIDARG).
-        frames->initial_pool_size = 0;
-        static_cast<AVD3D11VAFramesContext*>(frames->hwctx)->BindFlags = D3D11_BIND_RENDER_TARGET;
-        check(av_hwframe_ctx_init(framesRef_), "hwframes init");
 
         // The container decides whether codec headers go out-of-band, which must be set before the codec opens.
         if (ownsMuxer_) muxer_ = std::make_shared<Muxer>(options_.path);
-        openCodec();
+        std::string errors;
+        if (e != "software") {
+            try {
+                openHardware();
+            } catch (const std::exception& ex) {
+                errors = ex.what();
+                releaseHardware();
+            }
+        }
+        if (codec_ == nullptr && (e == "auto" || e == "software")) {
+            try {
+                openSoftware();
+            } catch (const std::exception& ex) {
+                errors += (errors.empty() ? "" : "; ") + std::string(ex.what());
+            }
+        }
+        if (codec_ == nullptr) throw std::runtime_error("no video encoder opened (" + errors + ")");
         stream_ = muxer_->addStream(codec_, options_.title);
         if (ownsMuxer_) muxer_->start();
         worker_ = std::thread([this] { encodeLoop(); });
@@ -119,7 +124,7 @@ public:
 
     bool submit(const capture::VideoFrame& frame) override
     {
-        if (frame.kind != capture::NativeKind::D3D11Texture || codec_ == nullptr) {
+        if (frame.kind != capture::NativeKind::D3D11Texture || codec_ == nullptr || frame.crop.empty()) {
             return false;
         }
         // Time zero: the recording's origin, or the first frame when this encoder owns its file.
@@ -142,6 +147,25 @@ public:
                 return false;
             }
         }
+        Queued item;
+        if (software_) {
+            item.staging = copyToStaging(frame);
+            if (!item.staging) {
+                std::lock_guard lock(mutex_);
+                ++stats_.droppedBusy; // a format the software path does not read
+                return false;
+            }
+            lastPts_ = pts;
+            item.pts = pts;
+            item.crop = {0, 0, frame.crop.width, frame.crop.height};
+            {
+                std::lock_guard lock(mutex_);
+                queue_.push_back(std::move(item));
+                ++stats_.submitted;
+            }
+            wake_.notify_one();
+            return true;
+        }
         FramePtr hw(av_frame_alloc());
         if (av_hwframe_get_buffer(framesRef_, hw.get(), 0) < 0) {
             std::lock_guard lock(mutex_);
@@ -154,9 +178,10 @@ public:
         lastPts_ = pts;
         hw->pts = pts; // microseconds, variable frame rate
 
+        item.frame = std::move(hw);
         {
             std::lock_guard lock(mutex_);
-            queue_.push_back(std::move(hw));
+            queue_.push_back(std::move(item));
             ++stats_.submitted;
         }
         wake_.notify_one();
@@ -185,8 +210,37 @@ public:
     }
 
 private:
-    void openCodec()
+    // The zero-copy path: D3D11 frames from the video processor into a hardware encoder.
+    void openHardware()
     {
+        // A display adapter without a video engine (Microsoft Basic Render Driver on VMs and CI runners) has
+        // neither interface; say so as the std::runtime_error callers expect, not as a winrt::hresult_error.
+        videoDevice_ = device_.try_as<ID3D11VideoDevice>();
+        videoContext_ = context_.try_as<ID3D11VideoContext>();
+        if (!videoDevice_ || !videoContext_) {
+            throw std::runtime_error("this graphics adapter has no video engine for hardware encoding");
+        }
+
+        deviceRef_ = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
+        auto* devCtx = reinterpret_cast<AVHWDeviceContext*>(deviceRef_->data);
+        auto* d3dCtx = static_cast<AVD3D11VADeviceContext*>(devCtx->hwctx);
+        d3dCtx->device = device_.get();
+        device_->AddRef(); // FFmpeg releases it
+        check(av_hwdevice_ctx_init(deviceRef_), "hwdevice init");
+        d3dLock_ = d3dCtx;
+
+        framesRef_ = av_hwframe_ctx_alloc(deviceRef_);
+        auto* frames = reinterpret_cast<AVHWFramesContext*>(framesRef_->data);
+        frames->format = AV_PIX_FMT_D3D11;
+        frames->sw_format = AV_PIX_FMT_NV12;
+        frames->width = options_.width;
+        frames->height = options_.height;
+        // 0 = one texture per surface, allocated on demand and recycled. A fixed pool is a texture array,
+        // and NVIDIA's driver refuses NV12 arrays that can be render targets (E_INVALIDARG).
+        frames->initial_pool_size = 0;
+        static_cast<AVD3D11VAFramesContext*>(frames->hwctx)->BindFlags = D3D11_BIND_RENDER_TARGET;
+        check(av_hwframe_ctx_init(framesRef_), "hwframes init");
+
         std::vector<std::string> names;
         const std::string& c = options_.codec;
         if (options_.encoder == "auto") {
@@ -203,6 +257,8 @@ private:
             }
             AVCodecContext* ctx = avcodec_alloc_context3(encoder);
             configure(ctx, name);
+            ctx->pix_fmt = AV_PIX_FMT_D3D11;
+            ctx->hw_frames_ctx = av_buffer_ref(framesRef_);
             const int rc = avcodec_open2(ctx, encoder, nullptr);
             if (rc == 0) {
                 codec_ = ctx;
@@ -215,17 +271,132 @@ private:
         throw std::runtime_error("no hardware encoder opened (" + errors + ")");
     }
 
+    void releaseHardware()
+    {
+        av_buffer_unref(&framesRef_);
+        av_buffer_unref(&deviceRef_);
+        d3dLock_ = nullptr;
+        videoContext_ = nullptr;
+        videoDevice_ = nullptr;
+    }
+
+    // The CPU path: staging texture -> libswscale -> a software encoder. Slower, and frames at high rates may
+    // be dropped while recording, but every PC can export and record.
+    void openSoftware()
+    {
+        std::vector<std::string> names;
+        if (options_.codec == "h264") names = {"h264_mf", "libopenh264"};
+        else if (options_.codec == "hevc") names = {"hevc_mf"}; // only where the HEVC Video Extensions are installed
+        else throw std::runtime_error("no software encoder for " + options_.codec);
+        // Staging copies and the encoder thread's reads share the immediate context with the capture backend
+        // or the export renderer; both already turn this on, but a caller's device may not have.
+        if (auto mt = device_.try_as<ID3D11Multithread>()) mt->SetMultithreadProtected(TRUE);
+
+        software_ = true; // configure() reads it
+        std::string errors;
+        for (const auto& name : names) {
+            const AVCodec* encoder = avcodec_find_encoder_by_name(name.c_str());
+            if (encoder == nullptr) {
+                errors += name + ": not in this FFmpeg build; ";
+                continue;
+            }
+            AVCodecContext* ctx = avcodec_alloc_context3(encoder);
+            configure(ctx, name);
+            ctx->pix_fmt = cpuInputFormat(ctx, encoder);
+            if (ctx->pix_fmt == AV_PIX_FMT_NONE) {
+                errors += name + ": takes neither NV12 nor YUV420P; ";
+                avcodec_free_context(&ctx);
+                continue;
+            }
+            const int rc = avcodec_open2(ctx, encoder, nullptr);
+            if (rc == 0) {
+                codec_ = ctx;
+                stats_.encoderName = name + " (software)";
+                return;
+            }
+            errors += name + ": " + averror(rc) + "; ";
+            avcodec_free_context(&ctx);
+        }
+        software_ = false;
+        throw std::runtime_error("no software encoder opened (" + errors + ")");
+    }
+
+    // Copies the frame's crop into a free staging texture. The copy is queued on the GPU; the encoder thread's
+    // Map waits for it, so the capture thread never stalls here. The backend may reuse its texture as soon
+    // as this returns; the hardware path relies on the same ordering for its video processor pass.
+    winrt::com_ptr<ID3D11Texture2D> copyToStaging(const capture::VideoFrame& frame)
+    {
+        auto* source = static_cast<ID3D11Texture2D*>(frame.texture);
+        D3D11_TEXTURE2D_DESC sd{};
+        source->GetDesc(&sd);
+        if (sd.Format != DXGI_FORMAT_B8G8R8A8_UNORM && sd.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB &&
+            sd.Format != DXGI_FORMAT_R8G8B8A8_UNORM && sd.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) {
+            return nullptr;
+        }
+        const UINT w = static_cast<UINT>(frame.crop.width);
+        const UINT h = static_cast<UINT>(frame.crop.height);
+        winrt::com_ptr<ID3D11Texture2D> staging;
+        {
+            std::lock_guard lock(mutex_);
+            for (auto it = freeStaging_.begin(); it != freeStaging_.end(); ++it) {
+                D3D11_TEXTURE2D_DESC d{};
+                (*it)->GetDesc(&d);
+                if (d.Width == w && d.Height == h && d.Format == sd.Format) {
+                    staging = std::move(*it);
+                    freeStaging_.erase(it);
+                    break;
+                }
+            }
+            if (!staging) freeStaging_.clear(); // a new size or format: the old textures will not fit again
+        }
+        if (!staging) {
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width = w;
+            d.Height = h;
+            d.MipLevels = 1;
+            d.ArraySize = 1;
+            d.Format = sd.Format;
+            d.SampleDesc.Count = 1;
+            d.Usage = D3D11_USAGE_STAGING;
+            d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            winrt::check_hresult(device_->CreateTexture2D(&d, nullptr, staging.put()));
+        }
+        const D3D11_BOX box{static_cast<UINT>(frame.crop.x), static_cast<UINT>(frame.crop.y), 0,
+                            static_cast<UINT>(frame.crop.x) + w, static_cast<UINT>(frame.crop.y) + h, 1};
+        context_->CopySubresourceRegion(staging.get(), 0, 0, 0, 0, source, 0, &box);
+        return staging;
+    }
+
+    // On the encoder thread: read the staging texture back and convert it for the encoder.
+    FramePtr readBack(const Queued& item)
+    {
+        D3D11_TEXTURE2D_DESC d{};
+        item.staging->GetDesc(&d);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        winrt::check_hresult(context_->Map(item.staging.get(), 0, D3D11_MAP_READ, 0, &m));
+        const bool rgba = d.Format == DXGI_FORMAT_R8G8B8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        FramePtr out;
+        try {
+            out = scaler_.convert(static_cast<const std::uint8_t*>(m.pData), static_cast<int>(m.RowPitch),
+                                  rgba ? AV_PIX_FMT_RGB0 : AV_PIX_FMT_BGR0, item.crop, options_.width, options_.height,
+                                  codec_->pix_fmt);
+        } catch (...) {
+            context_->Unmap(item.staging.get(), 0);
+            throw;
+        }
+        context_->Unmap(item.staging.get(), 0);
+        return out;
+    }
+
     void configure(AVCodecContext* ctx, const std::string& name) const
     {
         ctx->width = options_.width;
         ctx->height = options_.height;
         ctx->time_base = AVRational{1, 1'000'000};
         ctx->framerate = AVRational{options_.fps, 1};
-        ctx->pix_fmt = AV_PIX_FMT_D3D11;
         if (muxer_->needsGlobalHeader()) {
             ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
         }
-        ctx->hw_frames_ctx = av_buffer_ref(framesRef_);
         // A keyframe every second: the editor seeks to any frame by decoding at most one second of video
         // (decision 0012). Some compression efficiency is traded for that (not measured yet).
         ctx->gop_size = options_.fps;
@@ -236,7 +407,7 @@ private:
                             : static_cast<std::int64_t>(0.08 * options_.width * options_.height * options_.fps);
         ctx->rc_max_rate = ctx->bit_rate * 2;
         ctx->rc_buffer_size = static_cast<int>(ctx->bit_rate);
-        // The video processor writes BT.709 limited range; tag it so players decode the same.
+        // The video processor and the software path write BT.709 limited range; tag it so players decode the same.
         ctx->color_range = AVCOL_RANGE_MPEG;
         ctx->colorspace = AVCOL_SPC_BT709;
         ctx->color_primaries = AVCOL_PRI_BT709;
@@ -249,7 +420,11 @@ private:
             av_opt_set(ctx->priv_data, "usage", "transcoding", 0);
             av_opt_set(ctx->priv_data, "quality", "balanced", 0);
         } else if (name.find("_mf") != std::string::npos) {
-            av_opt_set_int(ctx->priv_data, "hw_encoding", 1, 0); // never fall back to a software MFT
+            // Hardware path: a hardware MFT only, so a missing one falls through to the CPU path, whose
+            // frames a software MFT can read. CPU path: a software (synchronous) MFT only.
+            av_opt_set_int(ctx->priv_data, "hw_encoding", software_ ? 0 : 1, 0);
+        } else if (name == "libopenh264") {
+            av_opt_set(ctx->priv_data, "rc_mode", "bitrate", 0); // hold the bit rate above, not a quality level
         }
     }
 
@@ -342,18 +517,31 @@ private:
     {
         AVPacket* packet = av_packet_alloc();
         for (;;) {
-            FramePtr frame;
+            Queued item;
             {
                 std::unique_lock lock(mutex_);
                 wake_.wait(lock, [&] { return stopping_ || !queue_.empty(); });
                 if (queue_.empty()) {
                     break; // stopping and drained
                 }
-                frame = std::move(queue_.front());
+                item = std::move(queue_.front());
                 queue_.pop_front();
             }
             space_.notify_all();
-            if (avcodec_send_frame(codec_, frame.get()) == 0) {
+            FramePtr frame = std::move(item.frame);
+            if (item.staging) {
+                try {
+                    frame = readBack(item);
+                    frame->pts = item.pts;
+                } catch (const std::exception& e) {
+                    std::lock_guard lock(mutex_);
+                    if (stats_.encoderName.find("ERROR") == std::string::npos) stats_.encoderName += std::string(" ERROR ") + e.what();
+                    ++stats_.droppedBusy;
+                }
+                std::lock_guard lock(mutex_);
+                if (freeStaging_.size() < kMaxQueued + 1) freeStaging_.push_back(std::move(item.staging));
+            }
+            if (frame && avcodec_send_frame(codec_, frame.get()) == 0) {
                 writePackets(packet);
             }
         }
@@ -405,7 +593,10 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable wake_;
     std::condition_variable space_; // offline: the queue has room again
-    std::deque<FramePtr> queue_;
+    std::deque<Queued> queue_;
+    std::vector<winrt::com_ptr<ID3D11Texture2D>> freeStaging_; // software path: textures to reuse
+    FitScaler scaler_;                                        // software path, encoder thread only
+    bool software_ = false;
     bool stopping_ = false;
     EncoderStats stats_;
     std::thread worker_;

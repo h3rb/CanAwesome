@@ -6,9 +6,11 @@
 //          are uploaded first. If VPP is missing, libswscale converts on the CPU.
 //   nvenc: NVIDIA's encoder from CPU NV12 frames (NVIDIA's Linux driver has no VA-API encode).
 //   software: libx264 (or libopenh264), so a recording never fails outright; flagged in the stats.
+//             OpenH264 takes only YUV420P, so the CPU path converts to whichever format the encoder takes.
 // Shared-memory frames are copied once (into a VA surface, or by swscale) inside the capture callback,
 // because PipeWire reuses the buffer as soon as the callback returns.
 #include "canawesome/media/VideoEncoder.hpp"
+#include "../ffmpeg/FitScaler.hpp"
 #include "../ffmpeg/Muxer.hpp"
 
 extern "C" {
@@ -88,23 +90,6 @@ void vaCheck(VAStatus s, const char* what)
     if (s != VA_STATUS_SUCCESS) throw std::runtime_error(std::string(what) + ": " + vaErrorStr(s));
 }
 
-struct FrameDeleter {
-    void operator()(AVFrame* f) const { av_frame_free(&f); }
-};
-using FramePtr = std::unique_ptr<AVFrame, FrameDeleter>;
-
-// Where the crop lands inside the output: scaled to fit, centred, even coordinates.
-struct Placement {
-    int x, y, w, h;
-};
-Placement fit(const capture::Rect& crop, int outW, int outH)
-{
-    const double scale = std::min(static_cast<double>(outW) / crop.width, static_cast<double>(outH) / crop.height);
-    const int w = std::max(2, static_cast<int>(crop.width * scale) & ~1);
-    const int h = std::max(2, static_cast<int>(crop.height * scale) & ~1);
-    return {((outW - w) / 2) & ~1, ((outH - h) / 2) & ~1, w, h};
-}
-
 class LinuxFfmpegEncoder final : public VideoEncoder {
 public:
     LinuxFfmpegEncoder(std::shared_ptr<Muxer> muxer, const Origin* origin)
@@ -119,7 +104,6 @@ public:
         } catch (...) {
         }
         destroyVpp();
-        sws_freeContext(sws_);
         av_buffer_unref(&framesRef_);
         av_buffer_unref(&deviceRef_);
     }
@@ -266,7 +250,7 @@ private:
                 continue;
             }
             AVCodecContext* ctx = avcodec_alloc_context3(encoder);
-            configure(ctx, name, kind);
+            configure(ctx, encoder, name, kind);
             const int rc = avcodec_open2(ctx, encoder, nullptr);
             if (rc == 0) {
                 codec_ = ctx;
@@ -281,13 +265,13 @@ private:
         throw std::runtime_error(errors);
     }
 
-    void configure(AVCodecContext* ctx, const std::string& name, Kind kind) const
+    void configure(AVCodecContext* ctx, const AVCodec* encoder, const std::string& name, Kind kind) const
     {
         ctx->width = options_.width;
         ctx->height = options_.height;
         ctx->time_base = AVRational{1, 1'000'000};
         ctx->framerate = AVRational{options_.fps, 1};
-        ctx->pix_fmt = kind == Kind::Vaapi ? AV_PIX_FMT_VAAPI : AV_PIX_FMT_NV12;
+        ctx->pix_fmt = kind == Kind::Vaapi ? AV_PIX_FMT_VAAPI : cpuInputFormat(ctx, encoder);
         if (kind == Kind::Vaapi) ctx->hw_frames_ctx = av_buffer_ref(framesRef_);
         if (muxer_->needsGlobalHeader()) ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
         // A keyframe every second: the editor seeks to any frame by decoding at most one second of video
@@ -314,44 +298,15 @@ private:
         }
     }
 
-    // ---- CPU path: libswscale into an NV12 frame (black bars around the fitted picture) ----
+    // ---- CPU path: libswscale into the encoder's format (black bars around the fitted picture) ----
 
     FramePtr convertOnCpu(const capture::VideoFrame& frame)
     {
         const AVPixelFormat src = avFormatOf(frame.drmFormat);
         if (src == AV_PIX_FMT_NONE || frame.data == nullptr) return nullptr;
-        const Placement p = fit(frame.crop, options_.width, options_.height);
-        if (!sws_ || swsKey_ != SwsKey{frame.crop.width, frame.crop.height, src, p.w, p.h}) {
-            sws_freeContext(sws_);
-            sws_ = sws_alloc_context();
-            av_opt_set_int(sws_, "srcw", frame.crop.width, 0);
-            av_opt_set_int(sws_, "srch", frame.crop.height, 0);
-            av_opt_set_int(sws_, "src_format", src, 0);
-            av_opt_set_int(sws_, "dstw", p.w, 0);
-            av_opt_set_int(sws_, "dsth", p.h, 0);
-            av_opt_set_int(sws_, "dst_format", AV_PIX_FMT_NV12, 0);
-            av_opt_set_int(sws_, "sws_flags", SWS_BILINEAR, 0);
-            av_opt_set_int(sws_, "threads", 4, 0);
-            check(sws_init_context(sws_, nullptr, nullptr), "swscale");
-            // Full-range RGB in, BT.709 limited range out.
-            sws_setColorspaceDetails(sws_, sws_getCoefficients(SWS_CS_DEFAULT), 1, sws_getCoefficients(SWS_CS_ITU709), 0,
-                                     0, 1 << 16, 1 << 16);
-            swsKey_ = {frame.crop.width, frame.crop.height, src, p.w, p.h};
-        }
-        FramePtr nv12(av_frame_alloc());
-        nv12->format = AV_PIX_FMT_NV12;
-        nv12->width = options_.width;
-        nv12->height = options_.height;
-        check(av_frame_get_buffer(nv12.get(), 0), "NV12 frame");
-        // Black in limited range: Y 16, Cb/Cr 128.
-        for (int y = 0; y < options_.height; ++y) std::memset(nv12->data[0] + y * nv12->linesize[0], 16, static_cast<std::size_t>(options_.width));
-        for (int y = 0; y < options_.height / 2; ++y) std::memset(nv12->data[1] + y * nv12->linesize[1], 128, static_cast<std::size_t>(options_.width));
-
-        const std::uint8_t* in[1] = {frame.data + frame.crop.y * frame.stride + frame.crop.x * 4};
-        const int inStride[1] = {frame.stride};
-        std::uint8_t* out[2] = {nv12->data[0] + p.y * nv12->linesize[0] + p.x,
-                                nv12->data[1] + (p.y / 2) * nv12->linesize[1] + p.x};
-        sws_scale(sws_, in, inStride, 0, frame.crop.height, out, nv12->linesize);
+        // VA-API uploads NV12; a CPU encoder takes the format it opened with.
+        const AVPixelFormat dst = kind_ == Kind::Vaapi ? AV_PIX_FMT_NV12 : codec_->pix_fmt;
+        FramePtr nv12 = scaler_.convert(frame.data, frame.stride, src, frame.crop, options_.width, options_.height, dst);
         if (kind_ != Kind::Vaapi) return nv12;
 
         FramePtr hw(av_frame_alloc());
@@ -564,20 +519,12 @@ private:
         }
     }
 
-    struct SwsKey {
-        int sw = 0, sh = 0;
-        AVPixelFormat fmt = AV_PIX_FMT_NONE;
-        int dw = 0, dh = 0;
-        bool operator==(const SwsKey&) const = default;
-    };
-
     EncoderOptions options_;
     Kind kind_ = Kind::Software;
     AVBufferRef* deviceRef_ = nullptr;
     AVBufferRef* framesRef_ = nullptr;
     AVCodecContext* codec_ = nullptr;
-    SwsContext* sws_ = nullptr;
-    SwsKey swsKey_;
+    FitScaler scaler_;
 
     bool vpp_ = false;
     bool vppFailed_ = false;

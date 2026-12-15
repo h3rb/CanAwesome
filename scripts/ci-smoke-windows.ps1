@@ -93,17 +93,20 @@ $gif = Join-Path $Work "out.gif"
 $r = Invoke-Check "export-gif" $gui @("--export", $gif, "--export-size", "480x270", "--export-fps", "10", $a)
 Report "export gif" ($r.code -eq 0 -and (Test-Path $gif) -and (Get-Item $gif).Length -gt 0) "exit $($r.code)"
 
-# 6. MP4 export. It needs a hardware video encoder; a machine without one (CI runners, most VMs) must refuse
-#    with a clear message rather than crash or write a broken file.
+# 6. MP4 export. CI runners have no hardware video encoder, so this exercises the software fallback (Media
+#    Foundation's software H.264 encoder or OpenH264). It must write a whole, playable file.
 $mp4 = Join-Path $Work "out.mp4"
 $r = Invoke-Check "export-mp4" $gui @("--export", $mp4, "--export-size", "1280x720", "--export-fps", "30", $a)
-if ($r.code -eq 0) {
-    $probe = & (Join-Path $ffbin "ffprobe.exe") -v error -show_entries format=duration -of csv=p=0 $mp4
-    Report "export mp4" ($probe -and [math]::Abs([double]$probe - 30) -lt 1) "$probe s"
-} else {
-    $clear = $r.text -match "no video engine for hardware encoding|no hardware encoder"
-    Report "export mp4 refused clearly (no hardware encoder here)" $clear "exit $($r.code)"
+$probe = if ($r.code -eq 0 -and (Test-Path $mp4)) {
+    & (Join-Path $ffbin "ffprobe.exe") -v error -select_streams v:0 -count_frames `
+        -show_entries "format=duration:stream=codec_name,nb_read_frames" -of "default=nw=1" $mp4
 }
+$duration = ($probe | Where-Object { $_ -like "duration=*" }) -replace "duration=", ""
+$frames = ($probe | Where-Object { $_ -like "nb_read_frames=*" }) -replace "nb_read_frames=", ""
+$codec = ($probe | Where-Object { $_ -like "codec_name=*" }) -replace "codec_name=", ""
+$encoder = if ($r.text -match "(h264_\w+|libopenh264)( \(software\))?") { $Matches[0].Trim() } else { "?" }
+Report "export mp4 ($encoder)" ($r.code -eq 0 -and $codec -eq "h264" -and $duration -and [math]::Abs([double]$duration - 30) -lt 1 -and [int]$frames -ge 870) `
+    "exit $($r.code), $codec, $duration s, $frames frames"
 
 $failed = @($results | Where-Object { -not $_.ok })
 Write-Host ""

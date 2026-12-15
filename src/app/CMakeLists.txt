@@ -60,7 +60,8 @@ qt_add_resources(canawesome "notices"
     FILES "${PROJECT_SOURCE_DIR}/LICENSE" "${PROJECT_SOURCE_DIR}/NOTICE.md" "${PROJECT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
           "${PROJECT_SOURCE_DIR}/licenses/LGPL-3.0.txt" "${PROJECT_SOURCE_DIR}/licenses/MIT-quickjs-ng.txt"
           "${PROJECT_SOURCE_DIR}/licenses/MIT-whisper.cpp.txt" "${PROJECT_SOURCE_DIR}/licenses/MIT-nlohmann-json.txt"
-          "${PROJECT_SOURCE_DIR}/licenses/MIT-onnxruntime.txt" "${PROJECT_SOURCE_DIR}/licenses/MIT-yunet.txt")
+          "${PROJECT_SOURCE_DIR}/licenses/MIT-onnxruntime.txt" "${PROJECT_SOURCE_DIR}/licenses/MIT-yunet.txt"
+          "${PROJECT_SOURCE_DIR}/licenses/BSD-2-Clause-openh264.txt")
 # qmlcachegen's C++ for RegionPicker.qml trips C4702 (unreachable code) inside Qt's templates.
 if(MSVC)
     target_compile_options(canawesome PRIVATE /wd4702)
