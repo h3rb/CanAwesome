@@ -3251,8 +3251,12 @@ ApplicationWindow {
                         readonly property string clipName: {
                             const id = timeline.selectedClip
                             for (const t of project.tracks)
-                                for (const c of t.clips)
+                                for (const c of t.clips) {
                                     if (c.id === id) return c.name
+                                    // A filter attached to this clip.
+                                    for (const a of c.attached || [])
+                                        if (a.id === id) return qsTr("%1 on %2").arg(a.name).arg(c.name)
+                                }
                             return ""
                         }
                         visible: clipName !== ""
