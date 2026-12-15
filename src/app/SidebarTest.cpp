@@ -223,6 +223,67 @@ void startSidebarTest(QQuickWindow* window, const QString& grabFolder)
         check("Glitch adds a transition filter clip", !firstClip(*project, QStringLiteral("filter")).isEmpty());
         project->undo();
     });
+    // A look let go on a video clip attaches to it: a band on the clip, a layer filter on its track.
+    // Shown and scrolled to a frame early, so the sidebar is laid out before the press.
+    steps->push_back([=] { chip(QStringLiteral("Film noir")); });
+    steps->push_back([=] {
+        QQuickItem* c = chip(QStringLiteral("Film noir"));
+        if (c == nullptr) return check("Film noir is in Modifiers", false);
+        *held = stripAt(2.0, 0.5);
+        dragFrom(c, *held, false);
+        check("held on a clip: it would attach", strip->property("dropHint").toMap().value(QStringLiteral("attach")).toBool());
+        grab("drop-attach.png");
+    });
+    steps->push_back([=] {
+        send(w, QEvent::MouseButtonRelease, *held, Qt::NoButton);
+        QVariantMap f;
+        for (const QVariant& v : project->filters())
+            if (!v.toMap().value(QStringLiteral("host")).toString().isEmpty()) f = v.toMap();
+        check("let go: attached to the clip on the first track",
+              !f.isEmpty() && f.value(QStringLiteral("track")).toInt() == 0 && f.value(QStringLiteral("params")).toMap().value(QStringLiteral("target")).toInt() == 0);
+        check("no filter track for it", countKind(*project, QStringLiteral("filter")) == 0);
+        grab("attached.png");
+    });
+    // Media let go over a clip goes on a new track beside it, not over it.
+    steps->push_back([=] {
+        QVariantMap m;
+        for (const QVariant& f : project->mediaFiles())
+            if (m.isEmpty() && f.toMap().value(QStringLiteral("kind")).toString().isEmpty() && f.toMap().value(QStringLiteral("video")).toBool()) m = f.toMap();
+        QQuickItem* row = mediaRow(m.value(QStringLiteral("name")).toString());
+        if (row == nullptr) return check("the first file is in the Media list", false);
+        *before = static_cast<int>(project->tracks().size());
+        *held = stripAt(2.0, 0.6);
+        dragFrom(row, *held, false);
+        const QVariantMap hint = strip->property("dropHint").toMap();
+        check("held over a clip: a new track in front of it", hint.value(QStringLiteral("newTrackAt")).toInt() == 1);
+        grab("drop-beside.png");
+    });
+    steps->push_back([=] {
+        send(w, QEvent::MouseButtonRelease, *held, Qt::NoButton);
+        check("let go: on a new track, the first track as it was",
+              project->tracks().size() == *before + 1 && project->tracks().value(0).toMap().value(QStringLiteral("clips")).toList().size() == 1);
+    });
+    // A transition let go where the new clip overlaps the one behind it: as long as the overlap, drawn as a link.
+    steps->push_back([=] { chip(QStringLiteral("Cross dissolve")); });
+    steps->push_back([=] {
+        QQuickItem* c = chip(QStringLiteral("Cross dissolve"));
+        if (c == nullptr) return check("Cross dissolve is in Modifiers", false);
+        *held = stripAt(2.3, 1.5);
+        dragFrom(c, *held, false);
+        const QVariantMap hint = strip->property("dropHint").toMap();
+        check("held on the overlap: a transition between the two", hint.value(QStringLiteral("overlap")).toBool()
+                                                                     && hint.value(QStringLiteral("backTrack")).toInt() == 0);
+        grab("drop-overlap.png");
+    });
+    steps->push_back([=] {
+        send(w, QEvent::MouseButtonRelease, *held, Qt::NoButton);
+        const QVariantList links = strip->property("transitionLinks").toList();
+        bool joined = false;
+        for (const QVariant& l : links)
+            joined = joined || (l.toMap().value(QStringLiteral("front")).toInt() == 1 && l.toMap().value(QStringLiteral("back")).toInt() == 0);
+        check("let go: a link between the two tracks", joined);
+    });
+    steps->push_back([=] { grab("overlap-link.png"); });
     // The composite divider, under everything; then a whole-picture fade under it.
     // Shown and scrolled to a frame early, so the sidebar is laid out before the press.
     steps->push_back([=] { chip(QStringLiteral("Composite divider")); });

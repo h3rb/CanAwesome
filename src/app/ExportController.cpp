@@ -133,6 +133,19 @@ std::vector<render::ExportClip> ExportController::clipsOf(const core::Project& p
             if (e.video || e.audio) out.push_back(std::move(e));
         }
     }
+    // Filters attached to video clips: layer filters on their clip's track (core::AttachedFilter).
+    for (const core::AttachedFilter& f : core::attachedFilters(project)) {
+        if (project.tracks[f.track].hidden) continue;
+        render::ExportClip e;
+        e.plugin = "filter";
+        e.paramsJson = f.params.dump();
+        e.track = static_cast<int>(f.track);
+        e.video = false;
+        e.audio = false;
+        e.startNs = f.start * kNsPerUs;
+        e.durationNs = f.duration * kNsPerUs;
+        out.push_back(std::move(e));
+    }
     return out;
 }
 
