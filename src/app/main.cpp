@@ -219,11 +219,11 @@ int main(int argc, char* argv[])
         o.height = wh.value(1).toInt();
         o.fps = parser.value(exportFpsOption).toInt();
         o.pluginsDir = canawesome::app::ExportController::pluginsDir().toStdString();
-        o.zooms = canawesome::core::zoomRegions(project.project());
-        o.trackKinds = canawesome::core::trackKinds(project.project());
-        o.look = canawesome::core::lookOf(project.project().look);
-        o.markers = project.project().markers;
-        const auto clips = canawesome::app::ExportController::clipsOf(project.project());
+        o.zooms = canawesome::core::zoomRegions(project.rendered());
+        o.trackKinds = canawesome::core::trackKinds(project.rendered());
+        o.look = canawesome::core::lookOf(project.rendered().look);
+        o.markers = project.rendered().markers;
+        const auto clips = canawesome::app::ExportController::clipsOf(project.rendered());
         if (parser.isSet(exportMaxOption)) {
             std::int64_t end = 0;
             for (const auto& c : clips) end = (std::max)(end, c.startNs + c.durationNs);

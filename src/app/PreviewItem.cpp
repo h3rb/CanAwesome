@@ -130,7 +130,7 @@ public:
         const QRectF frameOnScreen(origin + projectFrame.topLeft() * k, projectFrame.size() * k);
         const bool pasteboard = !frameOnScreen.contains(QRectF(QPointF(0, 0), QSizeF(px)).adjusted(1, 1, -1, -1));
         // The project's look: the picture set in on a background, with rounded corners.
-        const core::Look frameLook = item->project_ != nullptr ? core::lookOf(item->project_->project().look) : core::Look();
+        const core::Look frameLook = item->project_ != nullptr ? core::lookOf(item->project_->rendered().look) : core::Look();
         backgroundCanvas_ = QRectF(origin, canvas);
         backgroundShapes_.clear();
         plugins::appendBackgroundShapes(backgroundShapes_, frameLook);
@@ -162,7 +162,7 @@ public:
         const auto facesOf = [&](const QString& id) -> const core::Json* {
             if (item->project_ == nullptr || item->filterClips_.empty()) return nullptr;
             const std::string want = id.toStdString();
-            for (const auto& tr : item->project_->project().tracks)
+            for (const auto& tr : item->project_->rendered().tracks)
                 for (const auto& c : tr.clips)
                     if (c.id == want) return c.params.is_object() && c.params.contains("faces") ? &c.params : nullptr;
             return nullptr;
@@ -303,7 +303,7 @@ public:
         steps_.clear();
         useEffects_ = !item->filterClips_.empty() && item->project_ != nullptr;
         if (useEffects_) {
-            steps_ = render::filterStepsAt(item->filterClips_, core::trackKinds(item->project_->project()), t);
+            steps_ = render::filterStepsAt(item->filterClips_, core::trackKinds(item->project_->rendered()), t);
             shapesTrack_ = 0;
             for (const auto& l : layers_) shapesTrack_ = std::max(shapesTrack_, l.track);
             for (const QVariant& v : item->overlays_) shapesTrack_ = std::max(shapesTrack_, v.toMap().value(QStringLiteral("track")).toInt());
@@ -1041,7 +1041,7 @@ void PreviewItem::setSounds(const QVariantList& sounds)
 QRectF PreviewItem::frame() const
 {
     if (project_ == nullptr) return {0, 0, core::kCanvasWidth, core::kCanvasHeight};
-    const core::Canvas::Rect f = project_->project().canvas.frame();
+    const core::Canvas::Rect f = project_->rendered().canvas.frame();
     return {f.x, f.y, f.w, f.h};
 }
 

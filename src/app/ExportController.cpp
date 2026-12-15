@@ -181,7 +181,7 @@ void ExportController::setProject(ProjectController* project)
                 render::ExportOptions o;
                 o.path = QFileInfo(QString::fromStdString(a["path"].get<std::string>())).absoluteFilePath().toStdString();
                 // The project's frame unless told otherwise: its size, and its part of the canvas.
-                const core::Canvas frame = project_ != nullptr ? project_->project().canvas : core::Canvas{};
+                const core::Canvas frame = project_ != nullptr ? project_->rendered().canvas : core::Canvas{};
                 const bool frameSize = !a.contains("width") && !a.contains("height");
                 o.width = a.value("width", frame.width);
                 o.height = a.value("height", frame.height);
@@ -349,7 +349,7 @@ bool ExportController::estimate(const QString& suffix, int width, int height, in
     QString why = tr("Nothing to export: the timeline is empty");
     std::int64_t end = 0;
     if (project_ != nullptr)
-        for (const auto& c : clipsOf(project_->project())) end = std::max(end, c.startNs + c.durationNs);
+        for (const auto& c : clipsOf(project_->rendered())) end = std::max(end, c.startNs + c.durationNs);
     const QString path = QDir(QDir::tempPath()).filePath(QStringLiteral("canawesome-size-%1.%2").arg(QCoreApplication::applicationPid()).arg(suffix));
     render::ExportOptions o = optionsFor(path, width, height, fps, captions, framing, motionBlur, QStringLiteral("h264"), QStringLiteral("standard"));
     if (o.toNs >= 0) end = std::min(end, o.toNs);
@@ -391,8 +391,8 @@ render::ExportOptions ExportController::optionsFor(const QString& path, int widt
     o.fill = framing == QStringLiteral("fill") || framing == QStringLiteral("follow");
     o.followCursor = framing == QStringLiteral("follow");
     if (project_ != nullptr) { // a crop keeps the part of the canvas the project's frame shows
-        o.focusX = project_->project().canvas.focusX;
-        o.focusY = project_->project().canvas.focusY;
+        o.focusX = project_->rendered().canvas.focusX;
+        o.focusY = project_->rendered().canvas.focusY;
     }
     o.motionBlur = motionBlur;
     o.fromNs = static_cast<std::int64_t>(std::max(0.0, fromSeconds_) * 1e9);
@@ -414,9 +414,9 @@ bool ExportController::startParts(const render::ExportOptions& options, bool cha
         std::int64_t end = options.toNs;
         if (end < 0) {
             end = 0;
-            for (const auto& c : clipsOf(project_->project())) end = std::max(end, c.startNs + c.durationNs);
+            for (const auto& c : clipsOf(project_->rendered())) end = std::max(end, c.startNs + c.durationNs);
         }
-        parts = chapterParts(options, end, project_->project().markers);
+        parts = chapterParts(options, end, project_->rendered().markers);
     }
     queued_.assign(parts.begin() + 1, parts.end());
     queueTargetMB_ = targetMB;
@@ -513,9 +513,9 @@ bool ExportController::saveMarkerFrames(const QString& folder, int width, int he
     };
     if (running_) return fail(tr("An export is already running"));
     if (project_ == nullptr) return fail(tr("No project"));
-    const auto markers = project_->project().markers;
+    const auto markers = project_->rendered().markers;
     if (markers.empty()) return fail(tr("No markers: add one with Ctrl+M or the Marker button first"));
-    std::vector<render::ExportClip> clips = clipsOf(project_->project());
+    std::vector<render::ExportClip> clips = clipsOf(project_->rendered());
     if (clips.empty()) return fail(tr("Nothing to export: the timeline is empty"));
     if (!QDir().mkpath(folder)) return fail(tr("Cannot create %1").arg(QDir::toNativeSeparators(folder)));
     join();
@@ -526,9 +526,9 @@ bool ExportController::saveMarkerFrames(const QString& folder, int width, int he
     base.audio = false;
     base.pluginsDir = pluginsDir().toStdString();
     base.userPluginsDir = userPluginsDir().toStdString();
-    base.zooms = core::zoomRegions(project_->project());
-    base.trackKinds = core::trackKinds(project_->project());
-    base.look = core::lookOf(project_->project().look);
+    base.zooms = core::zoomRegions(project_->rendered());
+    base.trackKinds = core::trackKinds(project_->rendered());
+    base.look = core::lookOf(project_->rendered().look);
     base.markers = markers;
     std::vector<render::ExportOptions> jobs;
     for (std::size_t i = 0; i < markers.size(); ++i) {
@@ -600,7 +600,7 @@ bool ExportController::begin(const render::ExportOptions& options, bool captions
         *why = tr("No project");
         return false;
     }
-    std::vector<render::ExportClip> clips = clipsOf(project_->project());
+    std::vector<render::ExportClip> clips = clipsOf(project_->rendered());
     if (clips.empty()) {
         *why = tr("Nothing to export: the timeline is empty");
         return false;
@@ -624,14 +624,14 @@ bool ExportController::begin(const render::ExportOptions& options, bool captions
     bitrate_ = withPlugins.bitrate;
     if (withPlugins.pluginsDir.empty()) withPlugins.pluginsDir = pluginsDir().toStdString();
     if (withPlugins.userPluginsDir.empty()) withPlugins.userPluginsDir = userPluginsDir().toStdString();
-    withPlugins.zooms = core::zoomRegions(project_->project());
-    withPlugins.trackKinds = core::trackKinds(project_->project());
-    withPlugins.look = core::lookOf(project_->project().look);
-    withPlugins.markers = project_->project().markers;
+    withPlugins.zooms = core::zoomRegions(project_->rendered());
+    withPlugins.trackKinds = core::trackKinds(project_->rendered());
+    withPlugins.look = core::lookOf(project_->rendered().look);
+    withPlugins.markers = project_->rendered().markers;
     // The captions file is written when the video is done, from the timeline as it is now.
     srt_.clear();
     if (captionsFile) {
-        const auto captions = core::captionsInRange(core::projectCaptions(project_->project()), options.fromNs / 1000,
+        const auto captions = core::captionsInRange(core::projectCaptions(project_->rendered()), options.fromNs / 1000,
                                                     options.toNs < 0 ? -1 : options.toNs / 1000);
         if (!captions.empty()) srt_ = core::toSrt(captions);
     }

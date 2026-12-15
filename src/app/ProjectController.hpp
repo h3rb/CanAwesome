@@ -43,6 +43,9 @@ class ProjectController : public QObject {
     Q_PROPERTY(QVariantList sounds READ sounds NOTIFY changed)
     // For the timeline strip: [{id, name, kind, clips: [{id, name, start, duration}]}].
     Q_PROPERTY(QVariantList tracks READ tracks NOTIFY changed)
+    // The groups open for editing, outermost first: [{clip, name, start, duration (seconds, as it was), tracks (ids)}].
+    // The timeline shows just the last one's tracks.
+    Q_PROPERTY(QVariantList openGroups READ openGroups NOTIFY changed)
     // For PreviewItem.overlays: plugin clips (callouts) on overlay tracks, [{id, plugin, params, start, in, duration}].
     Q_PROPERTY(QVariantList overlays READ overlays NOTIFY changed)
     // For PreviewItem.filters: filter clips, [{id, track (its index), start, duration, params, hidden}].
@@ -129,6 +132,7 @@ public:
     QVariantList clips() const;
     QVariantList sounds() const;
     QVariantList tracks() const;
+    QVariantList openGroups() const;
     QVariantList overlays() const;
     QVariantList filters() const;
     static QVariantList filterTypes();
@@ -285,6 +289,13 @@ public:
 
     core::CommandBus& bus() { return bus_; }
     const core::Project& project() const { return project_; }
+    // The project as it plays and exports: its groups laid out (core::flattenGroups). The project itself when
+    // it has none. Made once after each change.
+    const core::Project& rendered() const
+    {
+        if (!rendered_) rendered_ = core::hasGroups(project_) ? std::optional<core::Project>(core::flattenGroups(project_)) : std::nullopt;
+        return rendered_ ? *rendered_ : project_;
+    }
 
 signals:
     void changed();
@@ -319,7 +330,12 @@ private:
     // The lists QML reads (clips, sounds, tracks, overlays, filters, zooms, cursors, captions, markers), made
     // once after each change: dozens of bindings read them, and tracks() looks at files on disk for each clip.
     mutable std::array<std::optional<QVariantList>, 9> lists_;
-    void forgetLists() const { lists_.fill(std::nullopt); }
+    mutable std::optional<core::Project> rendered_;
+    void forgetLists() const
+    {
+        lists_.fill(std::nullopt);
+        rendered_.reset();
+    }
     QVariantList clipsNow() const;
     QVariantList soundsNow() const;
     QVariantList tracksNow() const;
