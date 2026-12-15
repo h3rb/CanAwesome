@@ -33,7 +33,7 @@ struct Media {
     // Files recorded together (a recording, its speakers file, its webcams) share a link id: the media keeps
     // them together, and dropping one on the timeline brings the others, linked as they were recorded.
     // linkOffset: where this file starts after the take's start (negative: before). Saved only when set.
-    std::string link;
+    std::string link = {};
     Micros linkOffset = 0;
 };
 
@@ -71,7 +71,7 @@ struct Clip {
     // trimming, splitting, deleting or changing the speed of one does the same to the others still linked, so
     // they stay in step. An unlinked clip keeps its link id (so it can be linked again) but acts alone. Saved
     // only when set.
-    std::string link;
+    std::string link = {};
     bool unlinked = false;
     [[nodiscard]] bool linked() const { return !link.empty() && !unlinked; }
     // Pinned to the timeline: its place in time is kept. Nothing moves it or trims its start, by hand or by an
