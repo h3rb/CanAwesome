@@ -19,14 +19,14 @@ Rectangle {
     signal seekRequested(real seconds)
     // From the clip menu, for the selected clip: cut, copy, paste, duplicate, delete, ripple-delete, split,
     // separate-audio, remove-transitions, properties. The window runs them, as it does their shortcuts.
-    // Pin and unpin (clips of one recording) run here.
+    // Link and unlink (clips of one recording) and pinning to the timeline run here.
     signal clipAction(string action)
     // "Paste here" on empty track space: the track's id and the time, seconds.
     signal pasteRequested(string track, real at)
     // Something has been copied or cut: what it is ("" for media, else its plugin) and paste can go.
     property bool canPaste: false
     property string pasteKind: ""
-    // While a clip is moved or trimmed, the clips pinned to it (same link) show where they will land too:
+    // While a clip is moved or trimmed, the clips linked to it (same link) show where they will land too:
     // shifted by liveShift (a move), their start by liveStartShift and their end by liveEndShift (trims).
     property string liveLink: ""
     property string liveFrom: ""
@@ -34,13 +34,35 @@ Rectangle {
     property real liveStartShift: 0
     property real liveEndShift: 0
     function followGesture(c, shift, startShift, endShift) {
-        liveLink = c.pinned === true ? (c.link || "") : ""
+        liveLink = c.linked === true ? (c.link || "") : ""
         liveFrom = c.id
         liveShift = shift
         liveStartShift = startShift
         liveEndShift = endShift
     }
-    function endGesture() { liveLink = ""; liveShift = 0; liveStartShift = 0; liveEndShift = 0 }
+    function endGesture() { liveLink = ""; liveFrom = ""; liveShift = 0; liveStartShift = 0; liveEndShift = 0 }
+
+    // The links between clips recorded together, drawn as a band of little squares in the gap between them:
+    // [{link, upper, lower (track rows), start, end (seconds: where both play), broken (one is unlinked)}].
+    readonly property var linkBands: {
+        const groups = {}
+        const tracks = project.tracks
+        for (let r = 0; r < tracks.length; ++r)
+            for (const c of tracks[r].clips)
+                if ((c.link || "") !== "") (groups[c.link] = groups[c.link] || []).push({ row: r, start: c.start, end: c.start + c.duration, linked: c.linked === true })
+        const out = []
+        for (const k in groups) {
+            const g = groups[k].sort((a, b) => a.row - b.row || a.start - b.start)
+            for (let i = 1; i < g.length; ++i) {
+                const a = g[i - 1], b = g[i]
+                if (a.row === b.row) continue
+                const start = Math.max(a.start, b.start), end = Math.min(a.end, b.end)
+                out.push({ link: k, upper: a.row, lower: b.row, start: end > start ? start : Math.min(a.start, b.start),
+                           end: end > start ? end : Math.min(a.start, b.start), broken: !a.linked || !b.linked })
+            }
+        }
+        return out
+    }
     // The marked part (I and O keys), in seconds; below 0: not set. Shaded on the ruler and the tracks.
     property real rangeIn: -1
     property real rangeOut: -1
@@ -451,6 +473,7 @@ Rectangle {
                     model: row.modelData.clips.length
                     delegate: Rectangle {
                         id: clip
+                        objectName: "clip-" + modelData.id
                         required property int index
                         readonly property var modelData: row.modelData.clips[index]
                                                          || ({ id: -1, name: "", path: "", start: 0, duration: 0, in: 0 })
@@ -460,8 +483,8 @@ Rectangle {
                         property real liveDuration: modelData.duration
                         property int trackOffset: 0
                         readonly property bool busy: move.active || leftEdge.active || rightEdge.active
-                        // Pinned to the clip being moved or trimmed: it goes along.
-                        readonly property bool following: strip.liveLink !== "" && modelData.pinned === true
+                        // Linked to the clip being moved or trimmed: it goes along.
+                        readonly property bool following: strip.liveLink !== "" && modelData.linked === true
                                                           && modelData.link === strip.liveLink && modelData.id !== strip.liveFrom
                         readonly property real shownStart: busy ? liveStart
                                                          : following ? Math.max(0, modelData.start + strip.liveShift + strip.liveStartShift)
@@ -499,6 +522,10 @@ Rectangle {
                             liveDuration = Qt.binding(() => modelData.duration)
                             trackOffset = 0
                         }
+                        // Re-made mid-gesture (the tracks changed under it): what it showed the others goes too.
+                        Component.onDestruction: if (busy || strip.liveFrom === modelData.id) strip.endGesture()
+                        // Pinned to the timeline: it is not moved, and its start is not trimmed.
+                        readonly property bool timePinned: modelData.timePinned === true
 
                         // Keyframes as small diamonds along the bottom edge, where they fall in the clip.
                         Repeater {
@@ -616,24 +643,22 @@ Rectangle {
                             text: clip.modelData.freeze ? qsTr("Freeze: %1").arg(clip.modelData.name)
                                   : (clip.modelData.speed || 1) !== 1 ? clip.modelData.name + "  " + (clip.modelData.speed * 100).toFixed(0) + "%" : clip.modelData.name
                         }
-                        // Pinned to the rest of its take (the screen, its speakers, its webcams); crossed out
-                        // when unpinned. Right-click to pin or unpin.
+                        // Pinned to the timeline: it stays at its time. Right-click to unpin it.
                         IconImage {
                             id: pinMark
                             objectName: "pinMark"
-                            visible: (clip.modelData.link || "") !== "" && clip.width > 30
+                            visible: clip.timePinned && clip.width > 30
                             x: 4
                             anchors.verticalCenter: parent.verticalCenter
                             width: 12
                             height: 12
                             sourceSize: Qt.size(24, 24)
-                            source: Ui.icon(clip.modelData.pinned ? "pin" : "unpin")
-                            color: clip.modelData.pinned ? "#f4f4f5" : "#a1a1aa"
+                            source: Ui.icon("pin")
+                            color: "#fbbf24"
                             HoverHandler { id: pinHover }
                             ToolTip.visible: pinHover.hovered
                             ToolTip.delay: 500
-                            ToolTip.text: clip.modelData.pinned ? qsTr("Pinned to the rest of its recording: they move, trim and split together")
-                                                                : qsTr("Unpinned from its recording: it moves on its own. Right-click to pin it again")
+                            ToolTip.text: qsTr("Pinned to the timeline: it stays at this time. Right-click to unpin it")
                         }
 
                         // Takes the press, so the strip underneath does not seek or clear the selection; a
@@ -663,6 +688,7 @@ Rectangle {
                             DragHandler {
                                 id: move
                                 target: null
+                                enabled: !clip.timePinned
                                 onActiveChanged: {
                                     clipsRepeater.dragging = active
                                     if (active) {
@@ -678,6 +704,9 @@ Rectangle {
                                     if (changed) strip.runLater("clip.move", params)
                                 }
                                 onTranslationChanged: {
+                                    // Only while dragging: the handler also resets its translation when a press
+                                    // starts or ends, and that must not leave this clip or its links drawn elsewhere.
+                                    if (!active) return
                                     const raw = Math.max(0, clip.modelData.start + translation.x / strip.pxPerSecond)
                                     clip.liveStart = Math.max(0, strip.snapMove(raw, clip.modelData.duration, clip.modelData.id))
                                     strip.followGesture(clip.modelData, clip.liveStart - clip.modelData.start, 0, 0)
@@ -693,10 +722,11 @@ Rectangle {
                             height: parent.height
                             radius: 2
                             color: leftEdge.active || leftHover.hovered ? "#f4f4f5" : "transparent"
-                            HoverHandler { id: leftHover; cursorShape: Qt.SizeHorCursor }
+                            HoverHandler { id: leftHover; cursorShape: clip.timePinned ? Qt.ArrowCursor : Qt.SizeHorCursor }
                             DragHandler {
                                 id: leftEdge
                                 target: null
+                                enabled: !clip.timePinned
                                 yAxis.enabled: false
                                 onActiveChanged: {
                                     if (active) {
@@ -710,6 +740,7 @@ Rectangle {
                                     if (changed) strip.runLater("clip.trim", { clip: clip.modelData.id, edge: "start", to: to })
                                 }
                                 onTranslationChanged: {
+                                    if (!active) return
                                     const end = clip.modelData.start + clip.modelData.duration
                                     let t = strip.snap(clip.modelData.start + translation.x / strip.pxPerSecond, clip.modelData.id)
                                     t = Math.max(0, Math.min(t, end - 0.01))
@@ -742,6 +773,7 @@ Rectangle {
                                     if (changed) strip.runLater("clip.trim", { clip: clip.modelData.id, edge: "end", to: to })
                                 }
                                 onTranslationChanged: {
+                                    if (!active) return
                                     const end = strip.snap(clip.modelData.start + clip.modelData.duration + translation.x / strip.pxPerSecond,
                                                            clip.modelData.id)
                                     clip.liveDuration = Math.max(0.01, end - clip.modelData.start)
@@ -752,6 +784,48 @@ Rectangle {
                     }
                 }
             }
+        }
+    }
+
+    // The links: a band of little squares in the gap between linked clips on rows next to each other, or a
+    // narrow column of them down to a row further on. Faint when one of them is unlinked (it can be linked
+    // again from its menu). They follow a clip being moved or trimmed, as the linked clips do.
+    Repeater {
+        model: strip.linkBands
+        delegate: Canvas {
+            id: band
+            required property var modelData
+            objectName: "linkBand"
+            readonly property bool live: strip.liveLink !== "" && modelData.link === strip.liveLink
+            readonly property real fromTime: modelData.start + (live ? strip.liveShift + strip.liveStartShift : 0)
+            readonly property real toTime: modelData.end + (live ? strip.liveShift + strip.liveEndShift : 0)
+            readonly property bool adjacent: modelData.lower === modelData.upper + 1
+            readonly property real bandLeft: Math.max(strip.header, strip.timeX(fromTime) + (adjacent ? 2 : 4))
+            readonly property real bandRight: Math.min(strip.width, strip.timeX(toTime) - (adjacent ? 2 : 0))
+            x: bandLeft
+            y: strip.rowsTop + modelData.upper * strip.rowHeight + strip.rowHeight - 3
+            z: 2
+            width: adjacent ? Math.max(4, bandRight - bandLeft) : 6
+            height: (modelData.lower - modelData.upper - 1) * strip.rowHeight + 6
+            visible: bandRight > strip.header && bandLeft < strip.width
+            opacity: modelData.broken ? 0.3 : 1
+            onWidthChanged: requestPaint()
+            onHeightChanged: requestPaint()
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.reset()
+                const cell = 2
+                for (let yy = 0; yy < height; yy += cell)
+                    for (let xx = 0; xx < width; xx += cell) {
+                        ctx.fillStyle = ((xx + yy) / cell) % 2 === 0 ? "#e4e4e7" : "#27272a"
+                        ctx.fillRect(xx, yy, cell, cell)
+                    }
+            }
+            HoverHandler { id: bandHover }
+            ToolTip.visible: bandHover.hovered
+            ToolTip.delay: 400
+            ToolTip.text: modelData.broken ? qsTr("Unlinked from its recording: it moves on its own. Right-click it to link it again")
+                                           : qsTr("Linked: recorded together, so they move, trim and split together. Right-click a clip to unlink it")
         }
     }
 
@@ -942,16 +1016,26 @@ Rectangle {
             onTriggered: clipMenu.act("separate-audio")
         }
         MenuItem {
-            objectName: "clipPin"
-            // Clips recorded together (the screen, what the speakers played, the webcams) are pinned so they
-            // stay in step; unpin one to move it on its own, and pin it again later.
-            readonly property bool linked: clipMenu.target !== null && (clipMenu.target.link || "") !== ""
-            text: !linked ? "" : clipMenu.target.pinned ? qsTr("Unpin from its recording") : qsTr("Pin to its recording again")
-            visible: linked
+            objectName: "clipLink"
+            // Clips recorded together (the screen, what the speakers played, the webcams) are linked so they
+            // stay in step; unlink one to move it on its own, and link it again later.
+            readonly property bool hasLink: clipMenu.target !== null && (clipMenu.target.link || "") !== ""
+            text: !hasLink ? "" : clipMenu.target.linked ? qsTr("Unlink from its recording") : qsTr("Link to its recording again")
+            visible: hasLink
             height: visible ? implicitHeight : 0
             onTriggered: {
-                const id = clipMenu.target.id, pin = !clipMenu.target.pinned
-                strip.runLater("clip.pin", { clip: id, pinned: pin })
+                const id = clipMenu.target.id, link = !clipMenu.target.linked
+                strip.runLater("clip.set-link", { clip: id, linked: link })
+            }
+        }
+        MenuItem {
+            objectName: "clipPinTime"
+            // Pinned, it keeps its time: it is not dragged, nor moved by edits that shift what follows.
+            readonly property bool pinned: clipMenu.target !== null && clipMenu.target.timePinned === true
+            text: pinned ? qsTr("Unpin from the timeline") : qsTr("Pin to the timeline")
+            onTriggered: {
+                const id = clipMenu.target.id, pin = !pinned
+                strip.runLater("clip.pin", { clip: id, timeline: pin })
             }
         }
         MenuItem {

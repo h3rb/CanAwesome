@@ -1000,6 +1000,7 @@ QVariantList ProjectController::clipsNow() const
             QVariantMap clip{{QStringLiteral("id"), QString::fromStdString(c.id)},
                              {QStringLiteral("path"), QString::fromStdString(m->path)},
                              {QStringLiteral("track"), static_cast<int>(t)},
+                             {QStringLiteral("slot"), static_cast<int>(core::placementSlot(c, t))},
                              {QStringLiteral("hidden"), track.hidden},
                              {QStringLiteral("start"), seconds(c.start)},
                              {QStringLiteral("in"), seconds(c.in)},
@@ -1128,6 +1129,7 @@ QVariantList ProjectController::cursorsNow() const
             out.append(QVariantMap{{QStringLiteral("id"), QString::fromStdString(c.id)},
                                    {QStringLiteral("log"), log},
                                    {QStringLiteral("track"), static_cast<int>(t)},
+                                   {QStringLiteral("slot"), static_cast<int>(core::placementSlot(c, t))},
                                    {QStringLiteral("start"), seconds(c.start)},
                                    {QStringLiteral("in"), seconds(c.in)},
                                    {QStringLiteral("duration"), seconds(c.duration)},
@@ -1541,7 +1543,9 @@ QVariantList ProjectController::tracksNow() const
                                      {QStringLiteral("start"), seconds(c.start)},
                                      {QStringLiteral("duration"), seconds(c.duration)},
                                      {QStringLiteral("link"), QString::fromStdString(c.link)},
-                                     {QStringLiteral("pinned"), c.pinned()},
+                                     {QStringLiteral("linked"), c.linked()},
+                                     {QStringLiteral("timePinned"), c.timePinned},
+                                     {QStringLiteral("canvasPinned"), c.canvasPinned},
                                      {QStringLiteral("keyframes"), keyframeList(c)}});
         }
         out.append(QVariantMap{{QStringLiteral("id"), QString::fromStdString(track.id)},

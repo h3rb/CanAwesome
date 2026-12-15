@@ -1482,7 +1482,7 @@ TEST_CASE("faces found in a clip are kept, and blended between samples", "[core]
     CHECK_FALSE(p.tracks[0].clips[0].params.contains("faces"));
 }
 
-TEST_CASE("clips pinned together move, trim, split and delete as one until unpinned", "[core][timeline][pin]")
+TEST_CASE("linked clips move, trim, split and delete as one until unlinked", "[core][timeline][pin]")
 {
     Project p;
     CommandBus bus;
@@ -1498,7 +1498,7 @@ TEST_CASE("clips pinned together move, trim, split and delete as one until unpin
     CHECK(Project::fromJson(p.toJson()).media[0].speakersApart);
 
     bus.execute("clip.link", {{"clips", {screen, speakers}}});
-    CHECK(bus.undoLabel() == "Pin clips");
+    CHECK(bus.undoLabel() == "Link clips");
     const auto at = [&](const std::string& id) -> const Clip& {
         for (const auto& t : p.tracks)
             for (const auto& c : t.clips)
@@ -1506,7 +1506,7 @@ TEST_CASE("clips pinned together move, trim, split and delete as one until unpin
         FAIL("no clip " << id);
         throw 0;
     };
-    CHECK(at(screen).pinned());
+    CHECK(at(screen).linked());
     CHECK(at(screen).link == at(speakers).link);
 
     // Moving either moves both, keeping the 50 ms between them.
@@ -1542,15 +1542,15 @@ TEST_CASE("clips pinned together move, trim, split and delete as one until unpin
     CHECK(at(screen).link == at(speakers).link);
 
     // Unpinned, the speakers move alone; pinned again, they follow from where they are.
-    bus.execute("clip.pin", {{"clip", speakers}, {"pinned", false}});
-    CHECK(bus.undoLabel() == "Unpin clip");
-    CHECK(!at(speakers).pinned());
+    bus.execute("clip.set-link", {{"clip", speakers}, {"linked", false}});
+    CHECK(bus.undoLabel() == "Unlink clip");
+    CHECK(!at(speakers).linked());
     bus.execute("clip.move", {{"clip", speakers}, {"start", 1.9}});
     CHECK(at(screen).start == 2'000'000);
     bus.execute("clip.move", {{"clip", screen}, {"start", 1.5}});
     CHECK(at(speakers).start == 1'900'000);
-    CHECK(Project::fromJson(p.toJson()).toJson() == p.toJson()); // link and unpinned are saved
-    bus.execute("clip.pin", {{"clip", speakers}, {"pinned", true}});
+    CHECK(Project::fromJson(p.toJson()).toJson() == p.toJson()); // link and unlinked are saved
+    bus.execute("clip.pin", {{"clip", speakers}, {"pinned", true}}); // the old name still links
     bus.execute("clip.move", {{"clip", screen}, {"start", 1.0}});
     CHECK(at(speakers).start == 1'400'000);
     CHECK(failure(bus, "clip.pin", {{"clip", speakers}, {"pinned", true}}).find("already") != std::string::npos);

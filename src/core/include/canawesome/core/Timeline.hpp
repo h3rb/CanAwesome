@@ -30,6 +30,11 @@ struct Media {
     // A recording whose speakers (system audio) stream plays from a file of its own, on a track of its own:
     // this media's clips leave that stream out. Saved only when on.
     bool speakersApart = false;
+    // Files recorded together (a recording, its speakers file, its webcams) share a link id: the media keeps
+    // them together, and dropping one on the timeline brings the others, linked as they were recorded.
+    // linkOffset: where this file starts after the take's start (negative: before). Saved only when set.
+    std::string link;
+    Micros linkOffset = 0;
 };
 
 // The kind a file is kept as, by its name: "captions", "font", "model", or "" (pictures and sound).
@@ -62,13 +67,18 @@ struct Clip {
     double speed = 1.0;
     // A freeze frame: shows the frame at `in` for its whole length, with no sound. Saved only when on.
     bool freeze = false;
-    // Pinned clips: the parts of one take (the screen, its speakers track, its webcams) share a link id. Moving,
-    // trimming, splitting, deleting or changing the speed of one does the same to the others still pinned, so
-    // they stay in step. An unpinned clip keeps its link (so it can be pinned again) but acts alone. Saved only
-    // when set.
+    // Linked clips: the parts of one take (the screen, its speakers track, its webcams) share a link id. Moving,
+    // trimming, splitting, deleting or changing the speed of one does the same to the others still linked, so
+    // they stay in step. An unlinked clip keeps its link id (so it can be linked again) but acts alone. Saved
+    // only when set.
     std::string link;
-    bool unpinned = false;
-    [[nodiscard]] bool pinned() const { return !link.empty() && !unpinned; }
+    bool unlinked = false;
+    [[nodiscard]] bool linked() const { return !link.empty() && !unlinked; }
+    // Pinned to the timeline: its place in time is kept. Nothing moves it or trims its start, by hand or by an
+    // edit that shifts what follows (those are refused until it is unpinned). Pinned on the canvas: its place on
+    // the picture is kept (moving it there is refused). Saved only when on.
+    bool timePinned = false;
+    bool canvasPinned = false;
     [[nodiscard]] Micros end() const { return start + duration; }
     // How much media `timeline` microseconds of this clip show.
     [[nodiscard]] Micros sourceSpan(Micros timeline) const
@@ -158,6 +168,18 @@ struct Project {
     // Throws std::invalid_argument on a malformed or inconsistent project (overlaps, unknown media).
     static Project fromJson(const Json& j);
 };
+
+// Where a video clip's picture is placed before its motion (render::placeTrack): its track's index when it was
+// put there. Adding, moving or deleting tracks, or moving the clip to another track, keeps it (params "slot"),
+// so the pictures stay where they are on the canvas while the timeline is rearranged.
+[[nodiscard]] inline std::size_t placementSlot(const Clip& c, std::size_t trackIndex)
+{
+    if (c.params.is_object()) {
+        const auto it = c.params.find("slot");
+        if (it != c.params.end() && it->is_number_integer() && it->get<std::int64_t>() >= 0) return it->get<std::size_t>();
+    }
+    return trackIndex;
+}
 
 // The shortest clip a trim or split may leave.
 constexpr Micros kMinClip = 1000;

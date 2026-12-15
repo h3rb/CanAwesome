@@ -291,6 +291,7 @@ private:
     struct CursorClip {
         std::shared_ptr<const core::CursorPath> path;
         int track = 0;
+        int slot = 0; // where its picture is placed (core::placementSlot)
         std::int64_t startNs = 0;
         std::int64_t inNs = 0;
         std::int64_t durationNs = 0;

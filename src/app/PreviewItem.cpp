@@ -442,7 +442,7 @@ private:
         for (const auto& c : item->cursorClips_) {
             if (!c.style.show || t < c.startNs || t >= c.startNs + c.durationNs) continue;
             const core::Micros rt = (c.inNs + static_cast<std::int64_t>(static_cast<double>(t - c.startNs) * c.speed)) / 1000;
-            render::Layer placed = render::placeTrack(static_cast<std::size_t>(std::max(c.track, 0)), QSizeF(core::kCanvasWidth, core::kCanvasHeight));
+            render::Layer placed = render::placeTrack(static_cast<std::size_t>(std::max(c.slot, 0)), QSizeF(core::kCanvasWidth, core::kCanvasHeight));
             if (!c.keyframes.empty()) render::applyMotion(placed, core::motionAt(c.keyframes, rt), 1.0);
             const QRectF r = render::pictureRect(placed, c.path->aspect);
             const core::CursorState cursor = core::cursorAt(*c.path, rt, c.style.smooth);
@@ -589,6 +589,7 @@ void PreviewItem::setCursors(const QVariantList& cursors)
         CursorClip c;
         c.path = it->second;
         c.track = m.value(QStringLiteral("track")).toInt();
+        c.slot = m.value(QStringLiteral("slot"), c.track).toInt();
         c.startNs = ns(m.value(QStringLiteral("start")));
         c.inNs = ns(m.value(QStringLiteral("in")));
         c.durationNs = ns(m.value(QStringLiteral("duration")));
@@ -730,7 +731,7 @@ void PreviewItem::openSources(bool reuse)
         w.path = c.value(QStringLiteral("path")).toString();
         w.place.key = c.value(QStringLiteral("id")).toString() + QLatin1Char('|') + w.path;
         w.place.clipId = c.value(QStringLiteral("id")).toString();
-        w.place.track = std::clamp(c.value(QStringLiteral("track")).toInt(), 0, 3);
+        w.place.track = std::clamp(c.value(QStringLiteral("slot"), c.value(QStringLiteral("track"))).toInt(), 0, 3);
         w.place.trackIndex = c.value(QStringLiteral("track")).toInt();
         w.place.startNs = toNsSeconds(c.value(QStringLiteral("start")));
         w.place.inNs = toNsSeconds(c.value(QStringLiteral("in")));
@@ -764,7 +765,7 @@ void PreviewItem::openSources(bool reuse)
         }
         wanted.push_back(std::move(w));
     }
-    std::stable_sort(wanted.begin(), wanted.end(), [](const Wanted& a, const Wanted& b) { return a.place.track < b.place.track; });
+    std::stable_sort(wanted.begin(), wanted.end(), [](const Wanted& a, const Wanted& b) { return a.place.trackIndex < b.place.trackIndex; });
 
     std::vector<std::unique_ptr<media::FrameSource>> old = std::move(tracks_);
     std::vector<Placement> oldPlaces = std::move(placements_);

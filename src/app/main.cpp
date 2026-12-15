@@ -14,6 +14,7 @@
 #include "Teleprompter.hpp"
 #include "MarksTest.hpp"
 #include "NativeSplash.hpp"
+#include "LinksTest.hpp"
 #include "SidebarTest.hpp"
 #include "StripTest.hpp"
 #include "WindowPlacement.hpp"
@@ -181,6 +182,12 @@ int main(int argc, char* argv[])
                                                               "the picture, print each step, save pictures of the window in <folder> and exit."),
                                                QStringLiteral("folder"));
     parser.addOption(sidebarTestOption);
+    const QCommandLineOption linksTestOption(QStringLiteral("links-test"),
+                                             QStringLiteral("Smoke test: a recording linked to its speakers track; scroll, zoom, drag and "
+                                                            "drop round it and check every clip stays where it is, then the link graphic, "
+                                                            "pins and canvas fitting. Saves pictures of the window in <folder> and exits."),
+                                             QStringLiteral("folder"));
+    parser.addOption(linksTestOption);
     const QCommandLineOption journalCrashOption(QStringLiteral("journal-crash"),
                                                 QStringLiteral("Smoke test: split and move clips, write the project to <file>, then "
                                                                "exit at once as a crash would (no clean-up). Run --journal-recover next."),
@@ -446,6 +453,11 @@ int main(int argc, char* argv[])
         auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
         if (window == nullptr) return 1;
         canawesome::app::startSidebarTest(window, parser.value(sidebarTestOption));
+    }
+    if (parser.isSet(linksTestOption) && !engine.rootObjects().isEmpty()) {
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+        if (window == nullptr) return 1;
+        canawesome::app::startLinksTest(window, parser.value(linksTestOption));
     }
     if (parser.isSet(editTestOption) && !engine.rootObjects().isEmpty()) {
         auto* project = engine.rootObjects().constFirst()->findChild<canawesome::app::ProjectController*>(QStringLiteral("project"));

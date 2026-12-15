@@ -115,7 +115,9 @@ Json clipJson(const Clip& c)
     if (c.speed != 1.0) j["speed"] = c.speed;
     if (c.freeze) j["freeze"] = true;
     if (!c.link.empty()) j["link"] = c.link;
-    if (c.unpinned) j["unpinned"] = true;
+    if (c.unlinked) j["unlinked"] = true;
+    if (c.timePinned) j["timePinned"] = true;
+    if (c.canvasPinned) j["canvasPinned"] = true;
     return j;
 }
 
@@ -139,19 +141,42 @@ Clip clipFromJson(const Json& c)
     clip.speed = std::clamp(c.value("speed", 1.0), kMinSpeed, kMaxSpeed);
     clip.freeze = clip.plugin.empty() && c.value("freeze", false);
     clip.link = c.value("link", std::string());
-    clip.unpinned = !clip.link.empty() && c.value("unpinned", false);
+    // "unpinned" is what projects saved before clips were linked rather than pinned together call it.
+    clip.unlinked = !clip.link.empty() && (c.value("unlinked", false) || c.value("unpinned", false));
+    clip.timePinned = c.value("timePinned", false);
+    clip.canvasPinned = c.value("canvasPinned", false);
     return clip;
 }
 
-// The ids of the other clips pinned with `c`: none when it is not pinned.
+// The ids of the other clips linked with `c`: none when it is not linked.
 std::vector<std::string> partnersOf(const Project& p, const Clip& c)
 {
     std::vector<std::string> out;
-    if (!c.pinned()) return out;
+    if (!c.linked()) return out;
     for (const auto& t : p.tracks)
         for (const auto& o : t.clips)
-            if (o.id != c.id && o.pinned() && o.link == c.link) out.push_back(o.id);
+            if (o.id != c.id && o.linked() && o.link == c.link) out.push_back(o.id);
     return out;
+}
+
+// Keeps every video clip's picture where it is on the canvas (placementSlot) before track indices change.
+void freezeSlots(Project& p)
+{
+    for (std::size_t i = 0; i < p.tracks.size(); ++i) {
+        Track& t = p.tracks[i];
+        if (t.kind != "video") continue;
+        for (Clip& c : t.clips) {
+            if (!c.plugin.empty()) continue;
+            if (!c.params.is_object()) c.params = Json::object();
+            if (!c.params.contains("slot")) c.params["slot"] = i;
+        }
+    }
+}
+
+// Refuses an edit that would move a clip pinned to the timeline.
+void keepPinned(const Clip& c)
+{
+    if (c.timePinned) refuse(c.id + " is pinned to the timeline: unpin it to move it");
 }
 
 // Takes clip `id` off its track: the clip, and the track it was on.
@@ -525,6 +550,8 @@ Json Project::toJson() const
         Json mj = {{"id", m.id}, {"path", m.path}, {"duration", toSeconds(m.duration)}, {"video", m.video}, {"audio", m.audio}};
         if (!m.kind.empty()) mj["kind"] = m.kind;
         if (m.speakersApart) mj["speakersApart"] = true;
+        if (!m.link.empty()) mj["link"] = m.link;
+        if (m.linkOffset != 0) mj["linkOffset"] = toSeconds(m.linkOffset);
         j["media"].push_back(std::move(mj));
     }
     for (const auto& t : tracks) {
@@ -577,7 +604,8 @@ Project Project::fromJson(const Json& j)
         for (const auto& m : j.at("media")) {
             p.media.push_back({m.at("id").get<std::string>(), m.at("path").get<std::string>(), toMicros(m.at("duration")),
                                m.value("video", true), m.value("audio", false), m.value("kind", std::string()),
-                               m.value("speakersApart", false)});
+                               m.value("speakersApart", false), m.value("link", std::string()),
+                               m.contains("linkOffset") ? toMicros(m.at("linkOffset")) : Micros{0}});
         }
         for (const auto& tj : j.at("tracks")) {
             Track t;
@@ -620,6 +648,7 @@ std::string insertTime(Project& p, Micros at, Micros d, bool holdPictures, const
     for (Track& t : p.tracks) {
         std::vector<Clip> out;
         for (Clip& c : t.clips) {
+            if (c.start >= at || (c.end() > at && c.plugin.empty())) keepPinned(c);
             if (c.start >= at) {
                 c.start += d;
                 out.push_back(std::move(c));
@@ -665,8 +694,9 @@ std::string insertTime(Project& p, Micros at, Micros d, bool holdPictures, const
                     hold.start = at;
                     hold.duration = d;
                     hold.freeze = true;
-                    hold.link.clear(); // the held picture is pinned to nothing
-                    hold.unpinned = false;
+                    hold.link.clear(); // the held picture is linked to nothing
+                    hold.unlinked = false;
+                    hold.timePinned = false;
                     hold.fadeIn = 0;
                     hold.fadeOut = 0;
                     if (hold.params.is_object()) {
@@ -774,6 +804,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     const auto at = a.contains("at") ? std::min(a["at"].get<std::size_t>(), p.tracks.size())
                                                      : (divider ? p.tracks.size() : p.compositeIndex());
                     const std::string id = t.id;
+                    if (at < p.tracks.size()) freezeSlots(p);
                     p.tracks.insert(p.tracks.begin() + static_cast<std::ptrdiff_t>(at), std::move(t));
                     checkDivider(p);
                     return Json{{"id", id}, {"index", at}};
@@ -815,6 +846,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     std::map<std::string, Micros> follow;
                     for (Clip* c : order) {
                         if (c->start > end) {
+                            keepPinned(*c);
                             const Micros by = end - c->start;
                             for (const auto& o : partnersOf(p, *c)) follow.try_emplace(o, by);
                             c->start = end;
@@ -826,6 +858,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     std::vector<Taken> others;
                     for (const auto& [id, by] : follow) {
                         if (clipById(p, id).track == &t) continue; // already closed up with this track
+                        keepPinned(clipById(p, id).clip());
                         others.push_back(takeOut(p, id));
                         others.back().clip.start = std::max<Micros>(0, others.back().clip.start + by);
                     }
@@ -844,7 +877,8 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     const Track& t = trackById(p, id);
                     const auto it = std::find_if(p.tracks.begin(), p.tracks.end(), [&](const Track& x) { return &x == &t; });
                     const std::size_t clips = it->clips.size();
-                    p.tracks.erase(it);
+                    freezeSlots(p);
+                    p.tracks.erase(std::find_if(p.tracks.begin(), p.tracks.end(), [&](const Track& x) { return x.id == id; }));
                     return Json{{"clipsDeleted", clips}};
                 });
                 r.label = "Delete track";
@@ -863,6 +897,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     std::int64_t to = a.contains("to") ? a["to"].get<std::int64_t>() : static_cast<std::int64_t>(from) + a["by"].get<int>();
                     to = std::clamp<std::int64_t>(to, 0, static_cast<std::int64_t>(p.tracks.size()) - 1);
                     if (static_cast<std::size_t>(to) == from) refuse("the track is already there");
+                    freezeSlots(p);
                     Track moving = std::move(p.tracks[from]);
                     p.tracks.erase(p.tracks.begin() + static_cast<std::ptrdiff_t>(from));
                     p.tracks.insert(p.tracks.begin() + static_cast<std::ptrdiff_t>(to), std::move(moving));
@@ -897,7 +932,8 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 });
             });
 
-    bus.add({"clip.move", "Move clip; the clips pinned to it move by as much, each on its own track",
+    bus.add({"clip.move", "Move clip; the clips linked to it move by as much, each on its own track. Refused for a clip pinned "
+                          "to the timeline (clip.pin), or linked to one",
              schema(R"({"type":"object","properties":{"clip":{"type":"string"},"start":{"type":"number","minimum":0},
                         "track":{"type":"string"}},"required":["clip","start"],"additionalProperties":false})")},
             [&p](const Json& a) {
@@ -907,6 +943,10 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     const Micros delta = toMicros(a["start"]) - ref.clip().start;
                     const std::vector<std::string> partners = partnersOf(p, ref.clip());
                     Track& to = a.contains("track") ? trackById(p, a["track"].get<std::string>()) : *ref.track;
+                    if (delta != 0 || &to != ref.track) keepPinned(ref.clip());
+                    if (&to != ref.track) freezeSlots(p);
+                    if (delta != 0)
+                        for (const auto& o : partners) keepPinned(clipById(p, o).clip());
                     // All of them off their tracks first, so they cannot be in each other's way.
                     Taken self = takeOut(p, id);
                     std::vector<Taken> others;
@@ -916,7 +956,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     place(to, std::move(self.clip));
                     for (Taken& o : others) {
                         o.clip.start += delta;
-                        if (o.clip.start < 0) refuse(o.clip.id + ", pinned to this clip, would start before 0 s");
+                        if (o.clip.start < 0) refuse(o.clip.id + ", linked to this clip, would start before 0 s");
                         place(*o.track, std::move(o.clip));
                     }
                     return out;
@@ -934,8 +974,9 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     Track& to = a.contains("track") ? trackById(p, a["track"].get<std::string>()) : *ref.track;
                     c.start = a.contains("start") ? toMicros(a["start"]) : c.end();
                     c.id = newId(p, 'c');
-                    c.link.clear(); // a copy is pinned to nothing
-                    c.unpinned = false;
+                    c.link.clear(); // a copy is linked to nothing
+                    c.unlinked = false;
+                    c.timePinned = false;
                     Json out = clipJson(c);
                     place(to, std::move(c));
                     return out;
@@ -974,8 +1015,9 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     Track& to = trackById(p, a["track"].get<std::string>());
                     if (a.contains("start")) c.start = toMicros(a["start"]);
                     c.id = newId(p, 'c');
-                    c.link.clear(); // a pasted clip is pinned to nothing
-                    c.unpinned = false;
+                    c.link.clear(); // a pasted clip is linked to nothing
+                    c.unlinked = false;
+                    c.timePinned = false;
                     Json out = clipJson(c);
                     place(to, std::move(c));
                     return out;
@@ -984,7 +1026,8 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 return r;
             });
 
-    bus.add({"clip.trim", "Trim clip; the clips pinned to it have the same edge moved by as much (each as far as its media goes)",
+    bus.add({"clip.trim", "Trim clip; the clips linked to it have the same edge moved by as much (each as far as its media goes). "
+                          "The start of a clip pinned to the timeline stays where it is",
              schema(R"({"type":"object","properties":{"clip":{"type":"string"},"edge":{"enum":["start","end"]},
                         "to":{"type":"number","minimum":0}},"required":["clip","edge","to"],"additionalProperties":false})")},
             [&p](const Json& a) {
@@ -995,6 +1038,10 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     const ClipRef ref = clipById(p, id);
                     const Micros delta = to - (startEdge ? ref.clip().start : ref.clip().end());
                     const std::vector<std::string> partners = partnersOf(p, ref.clip());
+                    if (startEdge && delta != 0) {
+                        keepPinned(ref.clip());
+                        for (const auto& o : partners) keepPinned(clipById(p, o).clip());
+                    }
                     Taken self = takeOut(p, id);
                     std::vector<Taken> others;
                     for (const auto& o : partners) others.push_back(takeOut(p, o));
@@ -1009,8 +1056,8 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 });
             });
 
-    bus.add({"clip.split", "Split clip; the clips pinned to it that play at `at` split there too, and the right halves stay "
-                           "pinned to each other",
+    bus.add({"clip.split", "Split clip; the clips linked to it that play at `at` split there too, and the right halves stay "
+                           "linked to each other",
              schema(R"({"type":"object","properties":{"clip":{"type":"string"},"at":{"type":"number","minimum":0}},
                         "required":["clip","at"],"additionalProperties":false})")},
             [&p](const Json& a) {
@@ -1028,7 +1075,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                         const Clip& c = partner.clip();
                         if (at - c.start >= kMinClip && c.end() - at >= kMinClip) ids.push_back(o);
                     }
-                    const std::string rightLink = ref.clip().pinned() ? newId(p, 'k') : ref.clip().link;
+                    const std::string rightLink = ref.clip().linked() ? newId(p, 'k') : ref.clip().link;
                     Json out;
                     for (const auto& cid : ids) {
                         const ClipRef r = clipById(p, cid);
@@ -1039,7 +1086,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                         second.in = first.sourceAt(at);
                         second.duration = first.end() - at;
                         second.fadeIn = 0;
-                        if (first.pinned()) second.link = rightLink;
+                        if (first.linked()) second.link = rightLink;
                         if (second.params.is_object()) second.params.erase("transition"); // it stays at the clip's start
                         if (first.params.is_object()) first.params.erase("transitionOut"); // and this one at its end
                         // A caption's timed words go with the half they are spoken in.
@@ -1060,8 +1107,8 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 });
             });
 
-    bus.add({"clip.delete", "Delete clip, and the clips pinned to it; with ripple, the clips after each one on its track move "
-                            "earlier to close the gap",
+    bus.add({"clip.delete", "Delete clip, and the clips linked to it; with ripple, the clips after each one on its track move "
+                            "earlier to close the gap (refused when one of those is pinned to the timeline)",
              schema(R"({"type":"object","properties":{"clip":{"type":"string"},"ripple":{"type":"boolean","default":false}},
                         "required":["clip"],"additionalProperties":false})")},
             [&p](const Json& a) {
@@ -1079,13 +1126,14 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                         if (!ripple) continue;
                         for (Clip& c : gone.track->clips) {
                             if (c.start < gone.clip.end()) continue;
+                            keepPinned(c);
                             c.start -= length;
                             ++moved;
-                            if (c.start < 0) refuse("the clips after " + cid + " would move before 0 s: unpin it to delete it alone");
+                            if (c.start < 0) refuse("the clips after " + cid + " would move before 0 s: unlink it to delete it alone");
                         }
                         for (std::size_t i = 1; i < gone.track->clips.size(); ++i) {
                             if (gone.track->clips[i].start < gone.track->clips[i - 1].end())
-                                refuse("closing the gap would overlap clips on " + gone.track->id + ": unpin " + cid + " to delete it alone");
+                                refuse("closing the gap would overlap clips on " + gone.track->id + ": unlink " + cid + " to delete it alone");
                         }
                     }
                     return Json{{"moved", moved}, {"deleted", static_cast<int>(ids.size())}};
@@ -1094,25 +1142,51 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 return r;
             });
 
-    bus.add({"clip.pin", "Pin a clip to the rest of its take again (pinned: true), or unpin it (false) so it moves, trims and "
-                         "splits on its own. Only a clip that was pinned (one with a link) can be",
-             schema(R"({"type":"object","properties":{"clip":{"type":"string"},"pinned":{"type":"boolean"}},
-                        "required":["clip","pinned"],"additionalProperties":false})")},
-            [&p](const Json& a) {
-                const bool pin = a["pinned"].get<bool>();
+    // Links a clip to the rest of its take again, or unlinks it.
+    const auto setLinked = [&p](const std::string& id, bool link) {
+        CommandResult r = changing(p, [&] {
+            Clip& c = clipById(p, id).clip();
+            if (c.link.empty()) refuse(c.id + " is not linked to anything");
+            if (c.unlinked == !link) refuse(c.id + (link ? " is already linked" : " is already unlinked"));
+            c.unlinked = !link;
+            return clipJson(c);
+        });
+        r.label = link ? "Link clip" : "Unlink clip";
+        return r;
+    };
+
+    bus.add({"clip.set-link", "Link a clip to the rest of its take again (linked: true), or unlink it (false) so it moves, trims "
+                              "and splits on its own. Only a clip that was linked (one with a link) can be",
+             schema(R"({"type":"object","properties":{"clip":{"type":"string"},"linked":{"type":"boolean"}},
+                        "required":["clip","linked"],"additionalProperties":false})")},
+            [setLinked](const Json& a) { return setLinked(a["clip"].get<std::string>(), a["linked"].get<bool>()); });
+
+    bus.add({"clip.pin", "Pin a clip to the timeline (timeline: true), so its place in time is kept, or on the canvas (canvas: "
+                         "true), so its place on the picture is kept; false unpins it. (`pinned` is the old name of "
+                         "clip.set-link's `linked`, kept for scripts written before clips were linked)",
+             schema(R"({"type":"object","properties":{"clip":{"type":"string"},"timeline":{"type":"boolean"},
+                        "canvas":{"type":"boolean"},"pinned":{"type":"boolean"}},
+                        "required":["clip"],"additionalProperties":false})")},
+            [&p, setLinked](const Json& a) {
+                if (a.contains("pinned")) {
+                    if (a.contains("timeline") || a.contains("canvas")) refuse("give timeline or canvas, not pinned");
+                    return setLinked(a["clip"].get<std::string>(), a["pinned"].get<bool>());
+                }
+                if (!a.contains("timeline") && !a.contains("canvas")) refuse("give timeline, canvas or both");
                 CommandResult r = changing(p, [&] {
                     Clip& c = clipById(p, a["clip"].get<std::string>()).clip();
-                    if (c.link.empty()) refuse(c.id + " is not pinned to anything");
-                    if (c.unpinned == !pin) refuse(c.id + (pin ? " is already pinned" : " is already unpinned"));
-                    c.unpinned = !pin;
+                    if (a.contains("timeline")) c.timePinned = a["timeline"].get<bool>();
+                    if (a.contains("canvas")) c.canvasPinned = a["canvas"].get<bool>();
                     return clipJson(c);
                 });
-                r.label = pin ? "Pin clip" : "Unpin clip";
+                const bool on = a.value("timeline", false) || a.value("canvas", false);
+                const std::string where = a.contains("timeline") && a.contains("canvas") ? "" : a.contains("timeline") ? " to the timeline" : " on the canvas";
+                r.label = (on ? "Pin clip" : "Unpin clip") + where;
                 return r;
             });
 
-    bus.add({"clip.link", "Pin clips to each other (two or more, on different tracks): from then on moving, trimming, splitting, "
-                          "deleting or changing the speed of one does the same to the others. Each leaves what it was pinned to",
+    bus.add({"clip.link", "Link clips to each other (two or more, on different tracks): from then on moving, trimming, splitting, "
+                          "deleting or changing the speed of one does the same to the others. Each leaves what it was linked to",
              schema(R"({"type":"object","properties":{"clips":{"type":"array","items":{"type":"string"},"minItems":2}},
                         "required":["clips"],"additionalProperties":false})")},
             [&p](const Json& a) {
@@ -1121,11 +1195,11 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     for (const auto& id : a["clips"]) {
                         Clip& c = clipById(p, id.get<std::string>()).clip();
                         c.link = link;
-                        c.unpinned = false;
+                        c.unlinked = false;
                     }
                     return Json{{"link", link}};
                 });
-                r.label = "Pin clips";
+                r.label = "Link clips";
                 return r;
             });
 
@@ -1150,6 +1224,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                                 kept.push_back(std::move(c));
                                 continue;
                             }
+                            keepPinned(c);
                             if (c.start >= to) {
                                 c.start -= gap;
                                 kept.push_back(std::move(c));

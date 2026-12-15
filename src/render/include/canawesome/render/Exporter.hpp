@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <algorithm>
 #include <functional>
 #include <string>
 #include <vector>
@@ -21,7 +22,9 @@ namespace canawesome::render {
 // One clip of the timeline, as the exporter needs it. Times in nanoseconds.
 struct ExportClip {
     std::string path;
-    int track = 0;            // index of its track in the project; decides where it is drawn (Layout.hpp)
+    int track = 0;            // index of its track in the project: what is drawn over what
+    int slot = -1;            // where it is placed (Layout.hpp, core::placementSlot); -1: its track's index
+    [[nodiscard]] std::size_t placeSlot() const { return static_cast<std::size_t>(std::max(slot >= 0 ? slot : track, 0)); }
     bool video = true;        // drawn (on a video track, from a file with video)
     bool audio = false;       // heard (the file's audio streams, all of them mixed)
     std::int64_t startNs = 0; // on the timeline

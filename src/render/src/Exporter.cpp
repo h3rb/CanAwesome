@@ -513,7 +513,7 @@ ExportResult exportTimeline(const std::vector<ExportClip>& clips, const ExportOp
             const core::Micros rt = c.sourceNs(t) / 1000;
             const core::CursorState cursor = core::cursorAt(*path, rt, std::max(c.cursor.smooth, 0.3));
             if (!cursor.visible) continue;
-            Layer placed = placeTrack(static_cast<std::size_t>(std::max(c.track, 0)), QSizeF(core::kCanvasWidth, core::kCanvasHeight));
+            Layer placed = placeTrack(c.placeSlot(), QSizeF(core::kCanvasWidth, core::kCanvasHeight));
             if (!c.keyframes.empty()) applyMotion(placed, core::motionAt(c.keyframes, rt), 1.0);
             // The recording sits in its layer at its own shape, centred (as plugins::appendCursorShapes maps it).
             const QRectF r = pictureRect(placed, path->aspect);
@@ -586,7 +586,7 @@ ExportResult exportTimeline(const std::vector<ExportClip>& clips, const ExportOp
             }
             const auto look = core::clipLookAt(c.startNs, c.durationNs, c.transitionIn, c.transitionInNs, c.extendNs, c.transitionOut, t, c.exitType, c.exitNs);
             if (!look) continue;
-            Layer l = placeTrack(static_cast<std::size_t>(std::max(c.track, 0)), stage.size(), stage.topLeft());
+            Layer l = placeTrack(c.placeSlot(), stage.size(), stage.topLeft());
             if (!c.keyframes.empty()) applyMotion(l, core::motionAt(c.keyframes, c.sourceNs(t) / 1000), stage.width() / core::kCanvasWidth);
             applyTransition(l, *look, stage.size());
             l.frame = frameAt(c, s, t);
@@ -609,7 +609,7 @@ ExportResult exportTimeline(const std::vector<ExportClip>& clips, const ExportOp
             const auto& c = clips[i];
             if (t < c.startNs || t >= c.startNs + c.durationNs) continue;
             const core::Micros rt = c.sourceNs(t) / 1000;
-            Layer placed = placeTrack(static_cast<std::size_t>(std::max(c.track, 0)), QSizeF(core::kCanvasWidth, core::kCanvasHeight));
+            Layer placed = placeTrack(c.placeSlot(), QSizeF(core::kCanvasWidth, core::kCanvasHeight));
             if (!c.keyframes.empty()) applyMotion(placed, core::motionAt(c.keyframes, rt), 1.0);
             const QRectF r = pictureRect(placed, path->aspect);
             const core::CursorState cursor = core::cursorAt(*path, rt, c.cursor.smooth);

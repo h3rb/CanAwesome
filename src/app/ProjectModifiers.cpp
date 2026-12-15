@@ -221,10 +221,10 @@ void fitTemplate(core::CommandBus& bus, const core::Project& p, const core::Clip
         for (std::size_t index = 0; index < p.tracks.size(); ++index) {
             const auto& t = p.tracks[index];
             if (t.id != track || t.kind != "video") continue;
-            const QRectF base = render::placeTrack(index, QSizeF(kW, kH)).rect;
-            const double scale = width / base.width();
             for (const auto& c : t.clips) {
                 if (!c.plugin.empty() || c.end() <= tmpl.start || c.start >= tmpl.end()) continue;
+                const QRectF base = render::placeTrack(core::placementSlot(c, index), QSizeF(kW, kH)).rect;
+                const double scale = width / base.width();
                 bus.execute("clip.set-crop", {{"clip", c.id}, {"left", cropX}, {"right", cropX}, {"top", cropY}, {"bottom", cropY}});
                 bus.execute("clip.set-keyframe", {{"clip", c.id}, {"at", static_cast<double>(c.start) / 1e6}, {"mode", "clip"},
                                                   {"x", sx + sw / 2 - base.center().x()}, {"y", sy + sh / 2 - base.center().y()},

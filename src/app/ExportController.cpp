@@ -92,6 +92,7 @@ std::vector<render::ExportClip> ExportController::clipsOf(const core::Project& p
             if (c.params.is_object() && c.params.contains("faces")) e.faces = core::Json{{"faces", c.params["faces"]}};
             e.path = m->path;
             e.track = static_cast<int>(t);
+            e.slot = static_cast<int>(core::placementSlot(c, t));
             // A hidden track keeps its place in the length but draws nothing; a muted one is silent.
             e.video = track.kind == "video" && m->video && !track.hidden;
             // Projects saved before the probe looked for sound say audio: false; the exporter checks each file.
