@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <utility>
 
 namespace canawesome::core {
@@ -59,7 +61,19 @@ struct Step {
     std::vector<std::function<void()>> undos; // in execution order; undone in reverse
     std::vector<std::function<void()>> redos;
     std::vector<std::pair<std::string, Json>> commands; // for the observer
+    std::int64_t at = 0;  // when it was recorded: ms since 1970, UTC
+    std::string source;   // "" the person, "agent" the agent socket
 };
+
+std::int64_t nowMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+Json describeStep(const Step& s, bool done)
+{
+    return {{"label", s.label}, {"at", s.at}, {"agent", s.source == "agent"}, {"done", done}};
+}
 
 } // namespace
 
@@ -135,6 +149,12 @@ struct CommandBus::Impl {
     int groupDepth = 0;
     Observer observer;
     StepObserver stepObserver;
+    std::string source;
+    // An open trial: steps at undo[trialBase] and on are provisional; the redo stack the first of them
+    // cleared waits in `stash` until the trial ends.
+    bool trial = false;
+    std::size_t trialBase = 0;
+    std::optional<std::vector<Step>> stash;
 
     void notify(const char* kind, const std::string& name, const Json& params) const
     {
@@ -144,10 +164,39 @@ struct CommandBus::Impl {
     void record(Step step)
     {
         if (step.undos.empty()) return;
+        step.at = nowMs();
+        step.source = source;
         const std::string label = step.label;
         undo.push_back(std::move(step));
+        if (trial) {
+            if (!stash) stash = std::move(redo);
+            redo.clear();
+            return; // reported when the trial is kept
+        }
         redo.clear();
         if (stepObserver) stepObserver("do", label);
+    }
+
+    void undoOne()
+    {
+        Step step = std::move(undo.back());
+        undo.pop_back();
+        for (auto it = step.undos.rbegin(); it != step.undos.rend(); ++it) (*it)();
+        for (auto it = step.commands.rbegin(); it != step.commands.rend(); ++it) notify("undo", it->first, it->second);
+        const std::string label = step.label;
+        redo.push_back(std::move(step));
+        if (stepObserver) stepObserver("undo", label);
+    }
+
+    void redoOne()
+    {
+        Step step = std::move(redo.back());
+        redo.pop_back();
+        for (auto& r : step.redos) r();
+        for (const auto& [name, params] : step.commands) notify("redo", name, params);
+        const std::string label = step.label;
+        undo.push_back(std::move(step));
+        if (stepObserver) stepObserver("redo", label);
     }
 };
 
@@ -271,31 +320,99 @@ std::string CommandBus::redoLabel() const
 void CommandBus::undo()
 {
     if (d_->undo.empty()) throw CommandError(CommandError::Code::NothingToUndo, "nothing to undo");
-    Step step = std::move(d_->undo.back());
-    d_->undo.pop_back();
-    for (auto it = step.undos.rbegin(); it != step.undos.rend(); ++it) (*it)();
-    for (auto it = step.commands.rbegin(); it != step.commands.rend(); ++it) d_->notify("undo", it->first, it->second);
-    const std::string label = step.label;
-    d_->redo.push_back(std::move(step));
-    if (d_->stepObserver) d_->stepObserver("undo", label);
+    d_->undoOne();
 }
 
 void CommandBus::redo()
 {
     if (d_->redo.empty()) throw CommandError(CommandError::Code::NothingToRedo, "nothing to redo");
-    Step step = std::move(d_->redo.back());
-    d_->redo.pop_back();
-    for (auto& r : step.redos) r();
-    for (const auto& [name, params] : step.commands) d_->notify("redo", name, params);
-    const std::string label = step.label;
-    d_->undo.push_back(std::move(step));
-    if (d_->stepObserver) d_->stepObserver("redo", label);
+    d_->redoOne();
 }
 
 void CommandBus::clearHistory()
 {
     d_->undo.clear();
     d_->redo.clear();
+    d_->trial = false;
+    d_->stash.reset();
+}
+
+Json CommandBus::steps() const
+{
+    Json out = Json::array();
+    const std::size_t done = d_->trial ? std::min(d_->trialBase, d_->undo.size()) : d_->undo.size();
+    for (std::size_t i = 0; i < done; ++i) out.push_back(describeStep(d_->undo[i], true));
+    const std::vector<Step>& undone = d_->trial && d_->stash ? *d_->stash : d_->redo;
+    for (auto it = undone.rbegin(); it != undone.rend(); ++it) out.push_back(describeStep(*it, false));
+    return out;
+}
+
+void CommandBus::jumpTo(std::size_t kept)
+{
+    if (d_->trial) throw CommandError(CommandError::Code::Failed, "a change is being tried; finish it first");
+    if (kept > d_->undo.size() + d_->redo.size())
+        throw CommandError(CommandError::Code::InvalidParams,
+                           "kept: there are only " + std::to_string(d_->undo.size() + d_->redo.size()) + " steps");
+    while (d_->undo.size() > kept) d_->undoOne();
+    while (d_->undo.size() < kept) d_->redoOne();
+}
+
+std::size_t CommandBus::commitUndos()
+{
+    if (d_->trial) throw CommandError(CommandError::Code::Failed, "a change is being tried; finish it first");
+    const std::size_t n = d_->redo.size();
+    if (n == 0) return 0;
+    d_->redo.clear();
+    d_->notify("commit", std::string(), Json::object());
+    if (d_->stepObserver) d_->stepObserver("commit", std::to_string(n));
+    return n;
+}
+
+void CommandBus::beginTrial()
+{
+    if (d_->trial) return;
+    d_->trial = true;
+    d_->trialBase = d_->undo.size();
+    d_->stash.reset();
+    d_->notify("trial", std::string(), Json::object());
+}
+
+void CommandBus::endTrial(bool keep)
+{
+    if (!d_->trial) return;
+    d_->trial = false;
+    // An undo during the trial (there should be none) may have taken back steps from before it.
+    const std::size_t base = std::min(d_->trialBase, d_->undo.size());
+    if (keep) {
+        d_->stash.reset();
+        d_->notify("keep", std::string(), Json::object());
+        if (d_->stepObserver)
+            for (std::size_t i = base; i < d_->undo.size(); ++i) d_->stepObserver("do", d_->undo[i].label);
+        return;
+    }
+    while (d_->undo.size() > base) {
+        Step step = std::move(d_->undo.back());
+        d_->undo.pop_back();
+        for (auto it = step.undos.rbegin(); it != step.undos.rend(); ++it) (*it)();
+    }
+    if (d_->stash) d_->redo = std::move(*d_->stash);
+    d_->stash.reset();
+    d_->notify("drop", std::string(), Json::object());
+}
+
+bool CommandBus::inTrial() const
+{
+    return d_->trial;
+}
+
+void CommandBus::setSource(std::string source)
+{
+    d_->source = std::move(source);
+}
+
+const std::string& CommandBus::source() const
+{
+    return d_->source;
 }
 
 void CommandBus::setStepObserver(StepObserver observer)

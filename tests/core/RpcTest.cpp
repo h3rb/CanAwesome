@@ -54,6 +54,30 @@ TEST_CASE("bus commands are JSON-RPC methods, with undo, redo and a command list
     CHECK(batch[1]["error"]["code"] == rpc::kFailed);
 }
 
+TEST_CASE("the history sidebar's list, jump and commit are methods too", "[core][rpc][history]")
+{
+    Project p;
+    CommandBus bus;
+    addTimelineCommands(bus, p);
+    const std::size_t tracks = p.tracks.size();
+    call(bus, R"({"jsonrpc":"2.0","id":1,"method":"media.add","params":{"path":"a.mkv","duration":5}})");
+    call(bus, R"({"jsonrpc":"2.0","id":2,"method":"track.add"})");
+    Json h = call(bus, R"({"jsonrpc":"2.0","id":3,"method":"history.list"})")["result"];
+    CHECK(h["kept"] == 2);
+    REQUIRE(h["steps"].size() == 2);
+    CHECK(call(bus, R"({"jsonrpc":"2.0","id":4,"method":"history.jump","params":{"kept":0}})")["result"]["kept"] == 0);
+    CHECK(p.tracks.size() == tracks);
+    CHECK(p.media.empty());
+    h = call(bus, R"({"jsonrpc":"2.0","id":5,"method":"history.list"})")["result"];
+    CHECK(h["kept"] == 0);
+    CHECK(h["steps"][1]["done"] == false);
+    CHECK(call(bus, R"({"jsonrpc":"2.0","id":6,"method":"history.jump","params":{"kept":1}})")["result"]["kept"] == 1);
+    CHECK(call(bus, R"({"jsonrpc":"2.0","id":7,"method":"history.jump","params":{"kept":9}})")["error"]["code"] == rpc::kInvalidParams);
+    CHECK(call(bus, R"({"jsonrpc":"2.0","id":8,"method":"history.jump"})")["error"]["code"] == rpc::kInvalidParams);
+    CHECK(call(bus, R"({"jsonrpc":"2.0","id":9,"method":"history.commit"})")["result"]["committed"] == 1);
+    CHECK_FALSE(bus.canRedo());
+}
+
 TEST_CASE("bad requests get JSON-RPC errors with the bus's reason", "[core][rpc]")
 {
     Project p;

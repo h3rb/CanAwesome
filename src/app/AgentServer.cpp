@@ -123,7 +123,12 @@ void AgentServer::serve(QLocalSocket* socket)
             return;
         }
         // Runs on the GUI thread, like a click: the bus is not thread-safe.
-        const auto reply = core::rpc::handleLine(project_->bus(), line.toStdString());
+        // Steps it makes carry the agent's mark (the robot in the history sidebar).
+        core::CommandBus& bus = project_->bus();
+        const std::string before = bus.source();
+        bus.setSource("agent");
+        const auto reply = core::rpc::handleLine(bus, line.toStdString());
+        bus.setSource(before);
         if (reply) {
             socket->write(QByteArray::fromStdString(*reply));
             socket->write("\n");
