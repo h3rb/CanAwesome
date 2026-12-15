@@ -157,7 +157,7 @@ public:
     QVariantList cursors() const;
     QVariantList captions() const;
     QVariantMap look() const;
-    // The window's size on the Preview tab, kept in the project file (Core: Project::editorWindow): {width,
+    // The window's size on the Editor tab, kept in the project file (Core: Project::editorWindow): {width,
     // height}, or empty. Setting it neither marks the project modified nor makes an undo step; the next save
     // keeps it.
     Q_INVOKABLE QVariantMap editorWindow() const;

@@ -24,7 +24,7 @@ ColumnLayout {
         enabled: !root.agentSocketForced
         onToggled: root.settings.enabled = checked
         ToolTip.visible: hovered
-        ToolTip.text: qsTr("The same switch as Agents in the Preview toolbar. Agents get every command, can take back their own edits, and " +
+        ToolTip.text: qsTr("The same switch as Agents in the Editor toolbar. Agents get every command, can take back their own edits, and " +
                            "can ask for frames, sound and short videos of the timeline. Their edits are marked as theirs in the undo history. " +
                            "The local socket (canawesome-cli call and mcp) only lets in programs running as you on this computer")
     }

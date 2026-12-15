@@ -9,7 +9,7 @@ The app's Record tab: what a person uses to make a recording, and the code behin
 3. Choose whether Record counts down 3, 2, 1 on the screen being recorded (on by default; the count closes before the first frame) and whether the window minimizes until you stop (it comes back once the file is saved). Both are remembered.
 4. Optionally record what the speakers play (its own track) and any number of webcams (a video track each). A webcam that cannot start is left out, and the message under the tracks says why.
 5. Record (or Ctrl+Shift+R, which works from any application on Windows), then Stop. The window stays responsive while the file is closed ("Saving…"). Files go to `Videos/CanAwesome` by default, named `Recording <date> <time>.mkv`; the folder is remembered. MKV keeps track names and survives crashes best; MP4 is offered for players that need it.
-6. "Open in preview" loads the recording in the Preview tab.
+6. "Open in editor" loads the recording in the Editor tab.
 
 The notification-area icon is a grey ring when idle and a red dot while recording, with the elapsed time in its tooltip. Clicking it shows the window, and its menu starts or stops a recording or quits. Quitting mid-recording still closes the file properly.
 

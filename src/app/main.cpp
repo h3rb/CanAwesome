@@ -803,7 +803,7 @@ int main(int argc, char* argv[])
                                                                  && QFileInfo(kept).fileName().startsWith(QStringLiteral("Replay ")) && QFileInfo(kept).size() > 0)
                         && say("and placed it", project->hasMedia(kept)
                                                     && project->clips().size() > rec->property("clipsBeforeStop").toLongLong())
-                        && say("the window is back on the Preview tab", main->isVisible() && main->findChild<QObject*>(QStringLiteral("mainTabs")) != nullptr
+                        && say("the window is back on the Editor tab", main->isVisible() && main->findChild<QObject*>(QStringLiteral("mainTabs")) != nullptr
                                                                             && main->findChild<QObject*>(QStringLiteral("mainTabs"))->property("currentIndex").toInt() == 1);
              }},
             // The Record strip in Instant Replay Mode: Start with the clapperboard beside it, then the clapperboard
