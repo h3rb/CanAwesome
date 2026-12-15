@@ -39,6 +39,7 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 
 ### Fixed
 
+- On a PC whose graphics have no hardware video encoder (such as a virtual machine), recording now reports that instead of failing with an unknown error.
 - The region picker opened on the main display whichever display was chosen.
 - A region picked on one display while another was chosen recorded the pointer over a black picture.
 - The cursor track of a region recording on a display other than the main one was drawn offset by that display's position.

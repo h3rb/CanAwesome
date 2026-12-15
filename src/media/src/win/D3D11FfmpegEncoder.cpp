@@ -81,8 +81,13 @@ public:
         options_.height &= ~1;
         device_.copy_from(static_cast<ID3D11Device*>(device));
         device_->GetImmediateContext(context_.put());
-        videoDevice_ = device_.as<ID3D11VideoDevice>();
-        videoContext_ = context_.as<ID3D11VideoContext>();
+        // A display adapter without a video engine (Microsoft Basic Render Driver on VMs and CI runners) has
+        // neither; say so as the std::runtime_error callers expect, not as a winrt::hresult_error.
+        videoDevice_ = device_.try_as<ID3D11VideoDevice>();
+        videoContext_ = context_.try_as<ID3D11VideoContext>();
+        if (!videoDevice_ || !videoContext_) {
+            throw std::runtime_error("this graphics adapter has no video engine for hardware encoding");
+        }
 
         deviceRef_ = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA);
         auto* devCtx = reinterpret_cast<AVHWDeviceContext*>(deviceRef_->data);
