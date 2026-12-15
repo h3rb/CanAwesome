@@ -24,6 +24,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QColor>
 #include <QDateTime>
 #include <QFileInfo>
 #include <QElapsedTimer>
@@ -277,6 +278,9 @@ int main(int argc, char* argv[])
                 picture = picture.scaledToWidth(static_cast<int>(maxWidth * dpr), Qt::SmoothTransformation);
             picture.setDevicePixelRatio(dpr);
             splash = std::make_unique<QSplashScreen>(picture);
+            // The version, PR and build day, centred at the very bottom, as the About dialog shows them.
+            splash->showMessage(QString::fromStdString(canawesome::core::buildSummary()), Qt::AlignHCenter | Qt::AlignBottom,
+                                QColor(128, 134, 156));
             splash->show();
             QCoreApplication::processEvents(); // paint it now: the engine blocks the event loop while it loads
         }
@@ -288,6 +292,7 @@ int main(int argc, char* argv[])
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("thumbnails"), new canawesome::app::Thumbnails); // the engine owns it
     engine.rootContext()->setContextProperty(QStringLiteral("appVersion"), QGuiApplication::applicationVersion());
+    engine.rootContext()->setContextProperty(QStringLiteral("buildSummary"), QString::fromStdString(canawesome::core::buildSummary()));
     engine.rootContext()->setContextProperty(QStringLiteral("portableMode"), portable);
     engine.rootContext()->setContextProperty(QStringLiteral("crashReports"), &crashReports);
     engine.rootContext()->setContextProperty(QStringLiteral("qtVersion"), QString::fromLatin1(qVersion()));
