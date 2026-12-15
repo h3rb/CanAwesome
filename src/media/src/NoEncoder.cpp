@@ -38,4 +38,9 @@ void extractTrack(const std::string&, int, const std::string&)
     throw std::runtime_error("this build has no FFmpeg, so it cannot read recordings");
 }
 
+std::string takeOf(const std::string&)
+{
+    return {};
+}
+
 } // namespace canawesome::media

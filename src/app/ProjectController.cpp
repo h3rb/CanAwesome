@@ -40,6 +40,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLockFile>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
@@ -47,6 +48,7 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -1629,6 +1631,7 @@ QVariantList ProjectController::missingMedia() const
 QVariantList ProjectController::mediaFiles() const
 {
     QVariantList out;
+    const QHash<QString, MediaLink> links = mediaLinks();
     for (const auto& m : project_.media) {
         int uses = 0;
         for (const auto& t : project_.tracks)
@@ -1648,6 +1651,9 @@ QVariantList ProjectController::mediaFiles() const
                                {QStringLiteral("audio"), m.audio},
                                {QStringLiteral("kind"), QString::fromStdString(m.kind)},
                                {QStringLiteral("uses"), uses},
+                               // Recorded together with other files of the media: they share this link.
+                               {QStringLiteral("link"), links.value(QString::fromStdString(m.id)).link},
+                               {QStringLiteral("linkOffset"), links.value(QString::fromStdString(m.id)).offset},
                                {QStringLiteral("missing"), !QFileInfo::exists(path)}});
     }
     return out;
@@ -1690,41 +1696,120 @@ QString ProjectController::placeMedia(const QString& mediaId, double at)
     return clipId;
 }
 
-QStringList ProjectController::stageUrls(const QList<QUrl>& urls)
+QStringList ProjectController::stageUrls(const QList<QUrl>& urls, bool withTake)
 {
     QStringList paths;
     for (const QUrl& u : urls) paths << (u.isLocalFile() ? u.toLocalFile() : u.toString());
-    return stageFiles(paths);
+    return stageFiles(paths, withTake);
 }
 
-QStringList ProjectController::stageFiles(const QStringList& paths)
+QStringList ProjectController::takeFilesFor(const QList<QUrl>& urls) const
+{
+    QStringList given, out, seen;
+    for (const QUrl& u : urls) given << QFileInfo(u.isLocalFile() ? u.toLocalFile() : u.toString()).absoluteFilePath();
+    for (const QString& path : given) {
+        const QString recording = takeRecordingFor(path);
+        if (recording.isEmpty() || seen.contains(recording)) continue;
+        seen << recording;
+        QStringList files{recording};
+        for (const TakePart& part : takePartsOf(recording)) files << part.path;
+        for (const QString& f : files)
+            if (!given.contains(f) && !hasMedia(f) && !out.contains(QFileInfo(f).fileName())) out << QFileInfo(f).fileName();
+    }
+    return out;
+}
+
+QString ProjectController::takeRecordingFor(const QString& given) const
+{
+    const QFileInfo file(given);
+    if (!file.isFile() || !core::mediaKindForPath(file.absoluteFilePath().toStdString()).empty()) return {};
+    // Copied out of a recording: the recording names itself in the file, or by the name it was given.
+    std::string marked;
+    try {
+        marked = media::takeOf(file.absoluteFilePath().toStdString());
+    } catch (const std::exception&) {
+    }
+    if (!marked.empty()) {
+        const QString recording = file.absoluteDir().filePath(QString::fromStdString(marked));
+        if (QFileInfo(recording).isFile() && QFileInfo(recording).absoluteFilePath() != file.absoluteFilePath()) return QFileInfo(recording).absoluteFilePath();
+    }
+    static const QRegularExpression part(QStringLiteral("^(.*) (speakers|webcam( \\d+)?)$"));
+    if (const auto m = part.match(file.completeBaseName()); m.hasMatch()) {
+        for (const char* ext : {".mkv", ".mp4", ".mov"}) {
+            const QString recording = file.absoluteDir().filePath(m.captured(1) + QLatin1String(ext));
+            if (QFileInfo(recording).isFile()) return QFileInfo(recording).absoluteFilePath();
+        }
+    }
+    // A recording itself, when it has parts.
+    return takePartsOf(file.absoluteFilePath()).empty() ? QString() : file.absoluteFilePath();
+}
+
+std::vector<ProjectController::TakePart> ProjectController::takePartsOf(const QString& recording) const
+{
+    std::vector<TakePart> out;
+    const QFileInfo file(recording);
+    const QString base = file.absolutePath() + QLatin1Char('/') + file.completeBaseName();
+    try {
+        if (const media::SpeakersTrack s = media::speakersTrack(recording.toStdString()); s.stream >= 0)
+            out.push_back({base + QStringLiteral(" speakers.mka"), s.offset, true, s.stream});
+        int n = 0;
+        for (const media::ExtraVideo& v : media::extraVideoTracks(recording.toStdString())) {
+            ++n;
+            out.push_back({base + (n == 1 ? QStringLiteral(" webcam") : QStringLiteral(" webcam %1").arg(n)) + QStringLiteral(".mkv"), v.offset, false, v.stream});
+        }
+    } catch (const std::exception&) {
+        return {}; // not a file FFmpeg reads: no take
+    }
+    return out;
+}
+
+QHash<QString, ProjectController::MediaLink> ProjectController::mediaLinks() const
+{
+    QHash<QString, MediaLink> out;
+    for (const auto& m : project_.media)
+        if (!m.link.empty()) out.insert(QString::fromStdString(m.id), {QString::fromStdString(m.link), seconds(m.linkOffset)});
+    // Media linked before the media kept links: the clips of a take are linked, so their files are too.
+    std::map<std::string, std::vector<std::pair<std::string, core::Micros>>> groups;
+    for (const auto& t : project_.tracks)
+        for (const auto& c : t.clips)
+            if (c.linked() && !c.media.empty() && !out.contains(QString::fromStdString(c.media))) groups[c.link].push_back({c.media, c.start - c.in});
+    for (const auto& [link, members] : groups) {
+        std::vector<std::string> ids;
+        core::Micros first = members.front().second;
+        for (const auto& [id, at] : members) {
+            if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+            first = std::min(first, at);
+        }
+        if (ids.size() < 2) continue;
+        for (const auto& [id, at] : members)
+            if (!out.contains(QString::fromStdString(id))) out.insert(QString::fromStdString(id), {QStringLiteral("clips:") + QString::fromStdString(link), seconds(at - first)});
+    }
+    return out;
+}
+
+QStringList ProjectController::stageFiles(const QStringList& given, bool withTake)
 {
     QStringList ids, failures;
+    QStringList paths = given;
     bus_.beginGroup(paths.size() == 1 ? "Add " + QFileInfo(paths.front()).fileName().toStdString() + " to the media"
                                       : "Add " + std::to_string(paths.size()) + " files to the media");
-    for (const QString& given : paths) {
-        const QString path = QFileInfo(given).absoluteFilePath();
-        bool found = false;
-        for (const auto& m : project_.media) {
-            if (QString::fromStdString(m.path) == path) {
-                ids << QString::fromStdString(m.id);
-                found = true;
-                break;
-            }
-        }
-        if (found) continue;
+    // One file into the media (or the id it has there already); "" and a failure when it cannot be read.
+    const auto stageOne = [&](const QString& file, bool speakersApart) -> QString {
+        const QString path = QFileInfo(file).absoluteFilePath();
+        for (const auto& m : project_.media)
+            if (QString::fromStdString(m.path) == path) return QString::fromStdString(m.id);
         const std::string kind = core::mediaKindForPath(path.toStdString());
         QVariantMap params{{QStringLiteral("path"), path}};
         if (!kind.empty()) {
             if (!QFileInfo(path).isFile()) {
                 failures << tr("%1: not a file").arg(QFileInfo(path).fileName());
-                continue;
+                return {};
             }
             if (kind == "model") {
                 std::string why;
                 if (render::cachedMesh(path.toStdString(), &why) == nullptr) {
                     failures << QStringLiteral("%1: %2").arg(QFileInfo(path).fileName(), QString::fromStdString(why));
-                    continue;
+                    return {};
                 }
             }
             params.insert(QStringLiteral("kind"), QString::fromStdString(kind));
@@ -1734,15 +1819,55 @@ QStringList ProjectController::stageFiles(const QStringList& paths)
                 probe = prober_(path);
             } catch (const std::exception& e) {
                 failures << QStringLiteral("%1: %2").arg(QFileInfo(path).fileName(), QString::fromUtf8(e.what()));
-                continue;
+                return {};
             }
             params.insert(QStringLiteral("duration"), probe.seconds);
             params.insert(QStringLiteral("video"), probe.video);
             params.insert(QStringLiteral("audio"), probe.audio);
+            if (speakersApart) params.insert(QStringLiteral("speakersApart"), true);
         }
         const QVariant r = run(QStringLiteral("media.add"), params);
-        if (r.isValid()) ids << r.toMap().value(QStringLiteral("id")).toString();
-        else failures << QStringLiteral("%1: %2").arg(QFileInfo(path).fileName(), error_);
+        if (r.isValid()) return r.toMap().value(QStringLiteral("id")).toString();
+        failures << QStringLiteral("%1: %2").arg(QFileInfo(path).fileName(), error_);
+        return {};
+    };
+    QStringList takes;
+    for (const QString& file : paths) {
+        const QString recording = withTake ? takeRecordingFor(file) : QString();
+        if (recording.isEmpty()) {
+            const QString id = stageOne(file, false);
+            if (!id.isEmpty()) ids << id;
+            continue;
+        }
+        if (takes.contains(recording)) continue;
+        takes << recording;
+        // The whole take, linked: the parts not copied out of the recording yet are copied now.
+        std::vector<TakePart> parts = takePartsOf(recording);
+        bool speakers = false;
+        for (TakePart& part : parts) {
+            if (!QFileInfo::exists(part.path)) {
+                try {
+                    media::extractTrack(recording.toStdString(), part.stream, part.path.toStdString());
+                } catch (const std::exception& e) {
+                    QFile::remove(part.path);
+                    failures << QStringLiteral("%1: %2").arg(QFileInfo(part.path).fileName(), QString::fromUtf8(e.what()));
+                    part.path.clear();
+                    continue;
+                }
+            }
+            speakers = speakers || part.speakers;
+        }
+        QStringList take{stageOne(recording, speakers)};
+        QVariantList offsets{0.0};
+        for (const TakePart& part : parts) {
+            if (part.path.isEmpty()) continue;
+            take << stageOne(part.path, false);
+            offsets << part.offset;
+        }
+        for (const QString& id : take)
+            if (!id.isEmpty()) ids << id;
+        if (!take.contains(QString()) && take.size() >= 2)
+            run(QStringLiteral("media.link"), {{QStringLiteral("media"), take}, {QStringLiteral("offsets"), offsets}});
     }
     bus_.endGroup();
     setError(failures.join(QLatin1Char('\n')));
@@ -1838,11 +1963,55 @@ QString ProjectController::dropMedia(const QString& mediaId, const QVariantMap& 
                                                           {QStringLiteral("y"), where.value(QStringLiteral("y")).toDouble() - base.center().y()},
                                                           {QStringLiteral("scale"), std::clamp(share * core::kCanvasWidth / base.width(), 0.05, 10.0)}});
             }
+            // The rest of its take comes along, each on a track of its own, linked as recorded.
+            if (!out.isEmpty()) addLinkedMedia(mediaId, out, at);
         }
     }
     bus_.endGroup();
     if (!out.isEmpty()) setError({});
     return out;
+}
+
+void ProjectController::addLinkedMedia(const QString& mediaId, const QString& clipId, double at)
+{
+    const QHash<QString, MediaLink> links = mediaLinks();
+    const auto self = links.constFind(mediaId);
+    if (self == links.constEnd() || self->link.isEmpty()) return;
+    int below = -1; // the dropped clip's track
+    for (std::size_t i = 0; i < project_.tracks.size(); ++i)
+        for (const auto& c : project_.tracks[i].clips)
+            if (QString::fromStdString(c.id) == clipId) below = static_cast<int>(i);
+    QStringList take{clipId};
+    int videoAbove = 0;
+    for (const auto& m : std::vector<core::Media>(project_.media)) {
+        const QString id = QString::fromStdString(m.id);
+        if (id == mediaId || links.value(id).link != self->link || !m.kind.empty()) continue;
+        double start = at + links.value(id).offset - self->offset;
+        double in = 0;
+        if (start < 0) {
+            in = -start;
+            start = 0;
+        }
+        const double length = seconds(m.duration) - in;
+        if (length < 0.1) continue;
+        const QString path = QString::fromStdString(m.path);
+        const bool speakers = QFileInfo(path).completeBaseName().endsWith(QStringLiteral(" speakers"));
+        QVariantMap trackArgs{{QStringLiteral("kind"), m.video ? QStringLiteral("video") : QStringLiteral("audio")},
+                              {QStringLiteral("name"), speakers ? tr("Speakers") : QFileInfo(path).completeBaseName()}};
+        if (m.video && below >= 0) trackArgs.insert(QStringLiteral("at"), below + 1 + videoAbove++);
+        const QString track = run(QStringLiteral("track.add"), trackArgs).toMap().value(QStringLiteral("id")).toString();
+        if (track.isEmpty()) continue;
+        const QString clip = run(QStringLiteral("clip.add"), {{QStringLiteral("track"), track},
+                                                              {QStringLiteral("media"), id},
+                                                              {QStringLiteral("start"), start},
+                                                              {QStringLiteral("in"), in},
+                                                              {QStringLiteral("duration"), length}})
+                                 .toMap()
+                                 .value(QStringLiteral("id"))
+                                 .toString();
+        if (!clip.isEmpty()) take << clip;
+    }
+    if (take.size() >= 2) run(QStringLiteral("clip.link"), {{QStringLiteral("clips"), take}});
 }
 
 int ProjectController::removeUnusedMedia()
@@ -2090,8 +2259,23 @@ void ProjectController::addTakeParts(const QString& path, const QString& screenC
             if (!clip.isEmpty()) take << clip;
         }
     }
-    // Pinned: moving, trimming, splitting or deleting one does the same to the rest until it is unpinned.
-    if (take.size() >= 2) run(QStringLiteral("clip.link"), {{QStringLiteral("clips"), take}});
+    // Linked: moving, trimming, splitting or deleting one does the same to the rest until it is unlinked.
+    if (take.size() < 2) return;
+    run(QStringLiteral("clip.link"), {{QStringLiteral("clips"), take}});
+    // Their files too, so the media keeps them together and brings them back together.
+    QStringList files;
+    QVariantList offsets;
+    core::Micros first = 0;
+    for (const QString& id : take) {
+        for (const auto& t : project_.tracks)
+            for (const auto& c : t.clips) {
+                if (QString::fromStdString(c.id) != id || files.contains(QString::fromStdString(c.media))) continue;
+                if (files.isEmpty()) first = c.start - c.in;
+                files << QString::fromStdString(c.media);
+                offsets << static_cast<double>(c.start - c.in - first) / 1e6;
+            }
+    }
+    if (files.size() >= 2) run(QStringLiteral("media.link"), {{QStringLiteral("media"), files}, {QStringLiteral("offsets"), offsets}});
 }
 
 QStringList ProjectController::addWebcams(const QString& path, const QString& screenTrack, double start, double seconds)

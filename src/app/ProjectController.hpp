@@ -11,6 +11,7 @@
 #include "Waveforms.hpp"
 
 #include <QObject>
+#include <QHash>
 #include <QStringList>
 #include <QUrl>
 #include <QVariant>
@@ -25,6 +26,7 @@ class QSaveFile;
 #include <optional>
 #include <functional>
 #include <thread>
+#include <vector>
 #include <memory>
 
 class QLockFile;
@@ -236,8 +238,13 @@ public:
     // video and sound are probed; .srt captions, .ttf/.otf fonts and .obj/.stl models are kept as they are).
     // One undo step. Returns the media ids, in order (a file already there gives its id); sets error for the
     // files that could not be read.
-    Q_INVOKABLE QStringList stageFiles(const QStringList& paths);
-    Q_INVOKABLE QStringList stageUrls(const QList<QUrl>& urls);
+    // With `withTake`, a file that is part of a recording's take (the recording, its speakers file, a webcam)
+    // brings the rest of the take, linked (media.link), as a recording put on the timeline does.
+    Q_INVOKABLE QStringList stageFiles(const QStringList& paths, bool withTake = false);
+    Q_INVOKABLE QStringList stageUrls(const QList<QUrl>& urls, bool withTake = false);
+    // The other files of the takes these files are part of, not among them or in the media yet (file names):
+    // what stageUrls with `withTake` would bring too. Empty when they are no part of a take.
+    Q_INVOKABLE QStringList takeFilesFor(const QList<QUrl>& urls) const;
     // A media file dragged from the palette and dropped, as one undo step: `where` has at (seconds); track (an
     // existing track's index) or newTrackAt (where a new track goes in); x, y and scale (canvas units: where
     // the picture's middle goes, and its size) when dropped on the picture; clip (a text clip a font was dropped
@@ -342,6 +349,28 @@ private:
     // audio track of its own, all pinned to the screen clip so they stay in step. Part of the caller's undo group.
     void addTakeParts(const QString& path, const QString& screenClip, const QString& screenTrack, double start, double seconds,
                       const QString& speakers, double speakersOffset, bool video);
+    // The recording whose take `path` is part of (itself for a recording with a speakers track or webcams; the
+    // file it was copied out of for a speakers or webcam file), or "" for a file that is no part of one.
+    QString takeRecordingFor(const QString& path) const;
+    // The files a recording's take is made of besides the recording: [{path, offset (seconds after the
+    // recording's start), speakers (true for its speakers file), stream (to copy out when not there yet)}].
+    struct TakePart {
+        QString path;
+        double offset = 0;
+        bool speakers = false;
+        int stream = -1;
+    };
+    std::vector<TakePart> takePartsOf(const QString& recording) const;
+    // Every media file's take link: its own (media.link), or for media linked before media kept links, the link
+    // of its clips. id -> {link, offset seconds}.
+    struct MediaLink {
+        QString link;
+        double offset = 0;
+    };
+    QHash<QString, MediaLink> mediaLinks() const;
+    // After `clipId` (of `mediaId`) is dropped at `at` seconds: the other files of its take on tracks of their
+    // own, in step with it as they were recorded, all linked. Part of the caller's undo group.
+    void addLinkedMedia(const QString& mediaId, const QString& clipId, double at);
     void setError(const QString& e);
     // A new journal whose base is the project as it is now (after new, open, save or a recovery).
     void restartJournal();

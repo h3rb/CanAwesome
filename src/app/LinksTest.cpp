@@ -451,6 +451,51 @@ void startLinksTest(QQuickWindow* window, const QString& grabFolder)
         check(QStringLiteral("pinned on the canvas: moving it is refused"), !r.isValid() && project->error().contains(QStringLiteral("pinned")));
         check(QStringLiteral("pinned on the canvas: no handles to drag"), *editor != nullptr && (*editor)->property("pinned").toBool());
     });
+    // The recording and its speakers file are linked in the media, and dropping one brings the other.
+    steps->push_back([=] { bar->setProperty("tab", 0); });
+    steps->push_back([=] {
+        QString speakers;
+        QString link;
+        int linkedFiles = 0;
+        for (const QVariant& v : project->mediaFiles()) {
+            const QVariantMap m = v.toMap();
+            if (m.value(QStringLiteral("link")).toString().isEmpty()) continue;
+            if (link.isEmpty()) link = m.value(QStringLiteral("link")).toString();
+            if (m.value(QStringLiteral("link")).toString() == link) ++linkedFiles;
+            if (m.value(QStringLiteral("name")).toString().contains(QStringLiteral(" speakers"))) speakers = m.value(QStringLiteral("id")).toString();
+        }
+        check(QStringLiteral("media: the recording and its speakers file are linked"), linkedFiles >= 2 && !speakers.isEmpty());
+        std::vector<QQuickItem*> marks;
+        allNamed(bar, QStringLiteral("mediaLink"), marks);
+        int shown = 0;
+        for (QQuickItem* i : marks) shown += i->isVisible() ? 1 : 0;
+        std::printf("    %d link marks, %d shown\n", int(marks.size()), shown);
+        check(QStringLiteral("media: the link mark shows by both"), shown >= 2);
+        const auto before = clipsOf(*project);
+        const int tracksBefore = static_cast<int>(project->tracks().size());
+        const QString clip = project->dropMedia(speakers, {{QStringLiteral("at"), 60.0}, {QStringLiteral("newTrackAt"), tracksBefore}});
+        const auto after = clipsOf(*project);
+        QString clipLink;
+        int partners = 0;
+        for (const ClipInfo& c : after)
+            if (c.id == clip) clipLink = c.link;
+        for (const ClipInfo& c : after)
+            if (!clipLink.isEmpty() && c.link == clipLink && c.id != clip && c.linked) ++partners;
+        std::printf("    dropped %s: %d clips -> %d, %d tracks -> %d, %d linked partner(s)\n", clip.toUtf8().constData(), int(before.size()),
+                    int(after.size()), tracksBefore, int(project->tracks().size()), partners);
+        check(QStringLiteral("media: dropping the speakers file brings its recording, linked"), !clip.isEmpty() && partners >= 1);
+        drawnRight(QStringLiteral("after dropping linked media"));
+        std::vector<QQuickItem*> bands;
+        allNamed(strip, QStringLiteral("linkBand"), bands);
+        int bandsShown = 0;
+        for (QQuickItem* b : bands) {
+            std::printf("    link band at %.0f,%.0f %.0fx%.0f %s opacity %.1f\n", b->x(), b->y(), b->width(), b->height(), b->isVisible() ? "shown" : "hidden",
+                        b->opacity());
+            bandsShown += b->isVisible() ? 1 : 0;
+        }
+        check(QStringLiteral("timeline: a link mark between each linked pair"), bandsShown >= 2);
+        grab("links-media.png");
+    });
     steps->push_back([=] {
         std::printf("%s\n", *failures == 0 ? "links test passed" : "links test FAILED");
         std::fflush(stdout);

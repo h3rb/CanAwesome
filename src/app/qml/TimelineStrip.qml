@@ -792,7 +792,7 @@ Rectangle {
     // again from its menu). They follow a clip being moved or trimmed, as the linked clips do.
     Repeater {
         model: strip.linkBands
-        delegate: Canvas {
+        delegate: Image {
             id: band
             required property var modelData
             objectName: "linkBand"
@@ -809,18 +809,11 @@ Rectangle {
             height: (modelData.lower - modelData.upper - 1) * strip.rowHeight + 6
             visible: bandRight > strip.header && bandLeft < strip.width
             opacity: modelData.broken ? 0.3 : 1
-            onWidthChanged: requestPaint()
-            onHeightChanged: requestPaint()
-            onPaint: {
-                const ctx = getContext("2d")
-                ctx.reset()
-                const cell = 2
-                for (let yy = 0; yy < height; yy += cell)
-                    for (let xx = 0; xx < width; xx += cell) {
-                        ctx.fillStyle = ((xx + yy) / cell) % 2 === 0 ? "#e4e4e7" : "#27272a"
-                        ctx.fillRect(xx, yy, cell, cell)
-                    }
-            }
+            // Little 2 px squares, light and dark.
+            source: "qrc:/icons/link-checker.svg"
+            sourceSize: Qt.size(4, 4)
+            fillMode: Image.Tile
+            smooth: false
             HoverHandler { id: bandHover }
             ToolTip.visible: bandHover.hovered
             ToolTip.delay: 400
