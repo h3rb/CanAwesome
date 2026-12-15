@@ -50,6 +50,23 @@ inline std::vector<std::string> utf8Args(int argc, char** argv)
 
 // Where the app is: its local socket (the default), or its network socket (Preferences > Agents > Network
 // Security) when a host is given, with the access token the app shows there.
+// getenv without MSVC's C4996 deprecation warning. Empty when the variable is not set.
+inline std::optional<std::string> envVar(const char* name)
+{
+#ifdef _WIN32
+    char* value = nullptr;
+    std::size_t length = 0;
+    if (_dupenv_s(&value, &length, name) != 0 || value == nullptr) return std::nullopt;
+    std::string out(value);
+    std::free(value);
+    return out;
+#else
+    const char* value = std::getenv(name);
+    if (value == nullptr) return std::nullopt;
+    return std::string(value);
+#endif
+}
+
 struct Endpoint {
     static constexpr int kDefaultPort = 47800;
     std::string socket = "canawesome-agent";
@@ -59,8 +76,8 @@ struct Endpoint {
 
     Endpoint()
     {
-        if (const char* t = std::getenv("CANAWESOME_AGENT_TOKEN"); t != nullptr) token = t;
-        if (const char* h = std::getenv("CANAWESOME_AGENT_HOST"); h != nullptr) setHost(h);
+        if (auto t = envVar("CANAWESOME_AGENT_TOKEN")) token = *t;
+        if (auto h = envVar("CANAWESOME_AGENT_HOST")) setHost(*h);
     }
 
     // Takes --socket NAME, --host HOST[:PORT], --port N or --token T at args[i] (moving i past the value);

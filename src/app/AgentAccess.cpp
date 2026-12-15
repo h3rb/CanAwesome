@@ -22,7 +22,7 @@ AllowList parseAllowList(const QString& text, bool allowLocal)
     const QStringList lines = text.split(QLatin1Char('\n'));
     for (int i = 0; i < lines.size(); ++i) {
         QString line = lines[i];
-        if (const int hash = line.indexOf(QLatin1Char('#')); hash >= 0) line.truncate(hash);
+        if (const qsizetype hash = line.indexOf(QLatin1Char('#')); hash >= 0) line.truncate(hash);
         line = line.trimmed();
         if (line.isEmpty()) continue;
         if (line.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0) {
