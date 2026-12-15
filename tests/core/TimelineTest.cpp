@@ -1687,6 +1687,15 @@ TEST_CASE("pictures keep their place on the canvas when tracks are added, moved 
     CHECK(placementSlot(p.tracks[1].clips[0], 1) == 0); // still placed as the first: it fills the frame
     bus.undo();
     CHECK(placementSlot(p.tracks[0].clips[0], 0) == 0);
+
+    // A clip sized up to fill the frame from a lower track (a tile) and then moved to the top track keeps
+    // the tile's place, so it is not drawn three times too big.
+    const auto top = bus.execute("track.add", {{"at", 0}})["id"].get<std::string>();
+    const auto lower = p.tracks[1].id;
+    const auto tile = bus.execute("clip.add", {{"track", lower}, {"media", media}, {"start", 20.0}})["id"].get<std::string>();
+    bus.execute("clip.move", {{"clip", tile}, {"track", top}, {"start", 20.0}});
+    for (const auto& c : p.tracks[0].clips)
+        if (c.id == tile) CHECK(placementSlot(c, 0) == 1);
 }
 
 TEST_CASE("files recorded together are linked in the media", "[core][timeline][pin]")
