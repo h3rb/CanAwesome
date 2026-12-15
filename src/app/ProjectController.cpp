@@ -1001,6 +1001,7 @@ QVariantList ProjectController::clipsNow() const
                              {QStringLiteral("path"), QString::fromStdString(m->path)},
                              {QStringLiteral("track"), static_cast<int>(t)},
                              {QStringLiteral("slot"), static_cast<int>(core::placementSlot(c, t))},
+                             {QStringLiteral("canvasPinned"), c.canvasPinned},
                              {QStringLiteral("hidden"), track.hidden},
                              {QStringLiteral("start"), seconds(c.start)},
                              {QStringLiteral("in"), seconds(c.in)},
@@ -1483,6 +1484,7 @@ QVariantList ProjectController::overlaysNow() const
                                    {QStringLiteral("in"), seconds(c.in)},
                                    {QStringLiteral("duration"), seconds(c.duration)},
                                    {QStringLiteral("track"), static_cast<int>(ti)},
+                                   {QStringLiteral("canvasPinned"), c.canvasPinned},
                                    {QStringLiteral("hidden"), track.hidden}});
         }
     }

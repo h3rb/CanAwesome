@@ -386,6 +386,71 @@ void startLinksTest(QQuickWindow* window, const QString& grabFolder)
         drawnRight(QStringLiteral("after the motion drop"));
         grab("links-more.png");
     });
+    // Pinned to the timeline: a drag leaves it where it is.
+    steps->push_back([=] {
+        QMetaObject::invokeMethod(strip, "zoomToFit");
+        const ClipInfo s = screenClip();
+        project->run(QStringLiteral("clip.pin"), {{QStringLiteral("clip"), s.id}, {QStringLiteral("timeline"), true}});
+        rememberLinked();
+    });
+    steps->push_back([=] {
+        const ClipInfo s = screenClip();
+        const QPointF from = stripAt(s.start + 0.5, s.track + 0.5);
+        send(w, QEvent::MouseButtonPress, from, Qt::LeftButton);
+        glide(w, from, stripAt(s.start + 3.0, s.track + 0.5));
+        send(w, QEvent::MouseButtonRelease, stripAt(s.start + 3.0, s.track + 0.5), Qt::NoButton);
+    });
+    steps->push_back([=] {
+        check(QStringLiteral("pinned to the timeline: a drag moves nothing"), linkedStayed());
+        drawnRight(QStringLiteral("after dragging a pinned clip"));
+        grab("links-pinned.png");
+        project->run(QStringLiteral("clip.pin"), {{QStringLiteral("clip"), screenClip().id}, {QStringLiteral("timeline"), false}});
+    });
+    // The canvas menu: Fit, Stretch and Original size on the screen's picture.
+    auto editor = std::make_shared<QQuickItem*>(nullptr);
+    steps->push_back([=] {
+        const ClipInfo s = screenClip();
+        *editor = named(window, QStringLiteral("transformEditor"));
+        strip->setProperty("selectedClip", s.id);
+        preview->seek(s.start + 0.5);
+        project->run(QStringLiteral("clip.set-keyframe"), {{QStringLiteral("clip"), s.id}, {QStringLiteral("at"), s.start + 0.5}, {QStringLiteral("mode"), QStringLiteral("clip")},
+                                                          {QStringLiteral("x"), 300.0}, {QStringLiteral("y"), -200.0}, {QStringLiteral("scale"), 0.4}});
+    });
+    for (int i = 0; i < 2; ++i) steps->push_back([] {});
+    const auto placeAndCheck = [=](const char* how, const QString& step, std::function<bool(const QVariantMap&)> ok) {
+        steps->push_back([=] {
+            if (*editor == nullptr) return check(step, false);
+            QMetaObject::invokeMethod(*editor, "place", Q_ARG(QVariant, QString::fromLatin1(how)));
+        });
+        for (int i = 0; i < 2; ++i) steps->push_back([] {});
+        steps->push_back([=] {
+            const QVariantMap q = pictureOf(screenClip().id);
+            std::printf("    %s: %.1f,%.1f %.1fx%.1f (own %dx%d)\n", how, q.value(QStringLiteral("cx")).toDouble(), q.value(QStringLiteral("cy")).toDouble(),
+                        q.value(QStringLiteral("w")).toDouble(), q.value(QStringLiteral("h")).toDouble(), q.value(QStringLiteral("nw")).toInt(),
+                        q.value(QStringLiteral("nh")).toInt());
+            check(step, !q.isEmpty() && ok(q));
+            grab((std::string("links-") + how + ".png").c_str());
+        });
+    };
+    const auto near = [](const QVariantMap& q, const char* k, double v) { return std::abs(q.value(QLatin1String(k)).toDouble() - v) < 2; };
+    placeAndCheck("fit", QStringLiteral("Fit to Viewport: centred, filling the frame one way"), [near](const QVariantMap& q) {
+        return near(q, "cx", 960) && near(q, "cy", 540) && (near(q, "w", 1920) || near(q, "h", 1080));
+    });
+    placeAndCheck("stretch", QStringLiteral("Stretch to Viewport: the whole frame"), [near](const QVariantMap& q) {
+        return near(q, "cx", 960) && near(q, "cy", 540) && near(q, "w", 1920) && near(q, "h", 1080);
+    });
+    placeAndCheck("original", QStringLiteral("Return to Original Size: its own pixels"), [near](const QVariantMap& q) {
+        return near(q, "w", q.value(QStringLiteral("nw")).toDouble()) && near(q, "h", q.value(QStringLiteral("nh")).toDouble());
+    });
+    // Pinned on the canvas: it cannot be moved there.
+    steps->push_back([=] {
+        const ClipInfo s = screenClip();
+        project->run(QStringLiteral("clip.pin"), {{QStringLiteral("clip"), s.id}, {QStringLiteral("canvas"), true}});
+        const QVariant r = project->run(QStringLiteral("clip.set-keyframe"), {{QStringLiteral("clip"), s.id}, {QStringLiteral("at"), s.start + 0.5},
+                                                                              {QStringLiteral("x"), 10.0}});
+        check(QStringLiteral("pinned on the canvas: moving it is refused"), !r.isValid() && project->error().contains(QStringLiteral("pinned")));
+        check(QStringLiteral("pinned on the canvas: no handles to drag"), *editor != nullptr && (*editor)->property("pinned").toBool());
+    });
     steps->push_back([=] {
         std::printf("%s\n", *failures == 0 ? "links test passed" : "links test FAILED");
         std::fflush(stdout);

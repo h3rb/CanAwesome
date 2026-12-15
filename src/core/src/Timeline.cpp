@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Entergalactic LC
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "canawesome/core/Timeline.hpp"
+#include <initializer_list>
 #include "canawesome/core/Formats.hpp"
 #include "canawesome/core/Look.hpp"
 
@@ -171,6 +172,15 @@ void freezeSlots(Project& p)
             if (!c.params.contains("slot")) c.params["slot"] = i;
         }
     }
+}
+
+// Refuses an edit that would move a clip pinned on the canvas: one that changes where its picture or its
+// shapes are (`a` has any of `keys` that is not already what the clip has).
+void keepPlaced(const Clip& c, const Json& a, std::initializer_list<const char*> keys)
+{
+    if (!c.canvasPinned) return;
+    for (const char* k : keys)
+        if (a.contains(k)) refuse(c.id + " is pinned on the canvas: unpin it to move it");
 }
 
 // Refuses an edit that would move a clip pinned to the timeline.
@@ -770,6 +780,29 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 });
             });
 
+    bus.add({"media.link", "Link files recorded together (a recording, its speakers file, its webcams): the media keeps them "
+                           "together, and one dropped on the timeline brings the others, linked. `offsets` (seconds, one for each "
+                           "file) say where each starts after the take's start",
+             schema(R"({"type":"object","properties":{"media":{"type":"array","items":{"type":"string"},"minItems":2},
+                        "offsets":{"type":"array","items":{"type":"number"}}},
+                        "required":["media"],"additionalProperties":false})")},
+            [&p](const Json& a) {
+                CommandResult r = changing(p, [&] {
+                    if (a.contains("offsets") && a["offsets"].size() != a["media"].size()) refuse("give one offset for each file");
+                    const std::string link = newId(p, 'k');
+                    for (std::size_t i = 0; i < a["media"].size(); ++i) {
+                        const std::string id = a["media"][i].get<std::string>();
+                        auto m = std::find_if(p.media.begin(), p.media.end(), [&](const Media& x) { return x.id == id; });
+                        if (m == p.media.end()) refuse("no media " + id);
+                        m->link = link;
+                        m->linkOffset = a.contains("offsets") ? toMicros(a["offsets"][i]) : 0;
+                    }
+                    return Json{{"link", link}};
+                });
+                r.label = "Link media";
+                return r;
+            });
+
     bus.add({"media.remove", "Take a file out of the project's media; refused while a clip uses it",
              schema(R"({"type":"object","properties":{"media":{"type":"string"}},"required":["media"],"additionalProperties":false})")},
             [&p](const Json& a) {
@@ -1341,6 +1374,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 return changing(p, [&] {
                     Clip& c = clipById(p, a["clip"].get<std::string>()).clip();
                     if (c.plugin != "callout") refuse(c.id + " is not a callout");
+                    keepPlaced(c, a, {"x", "y", "targetX", "targetY"});
                     c.params.update(calloutParams(a));
                     return clipJson(c);
                 });
@@ -1412,6 +1446,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 return changing(p, [&] {
                     Clip& c = clipById(p, a["clip"].get<std::string>()).clip();
                     if (c.plugin.empty() || c.plugin == "zoom" || c.plugin == "caption" || c.plugin == "filter") refuse(c.id + " is not an annotation");
+                    keepPlaced(c, a["params"], {"x", "y", "targetX", "targetY", "endX", "endY"});
                     c.params.update(annotationParams(annotationKind(c.plugin), a["params"]));
                     return clipJson(c);
                 });
@@ -1594,6 +1629,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 CommandResult r = changing(p, [&] {
                     Clip& c = clipById(p, a["clip"].get<std::string>()).clip();
                     if (!c.plugin.empty()) refuse(c.id + " is a " + c.plugin + ", not a video clip");
+                    keepPlaced(c, a, {"x", "y"});
                     const Micros at = toMicros(a["at"]);
                     if (at < c.start || at > c.end()) refuse("the keyframe must be inside the clip (" + std::to_string(toSeconds(c.start)) + " s to " +
                                                              std::to_string(toSeconds(c.end())) + " s)");

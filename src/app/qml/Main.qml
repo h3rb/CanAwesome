@@ -2511,6 +2511,8 @@ ApplicationWindow {
                         return null
                     }
                     readonly property bool editing: pic !== null && window.selectedVideo !== null && motionRow.inside
+                    // Pinned on the canvas: it cannot be moved or sized here (it can still be turned).
+                    readonly property bool pinned: window.selectedVideo !== null && window.selectedVideo.canvasPinned === true
                     // The geometry being dragged to ({cx, cy, w, h, rot, warp}), drawn until the command lands.
                     property var pending: null
                     readonly property var geom: pending !== null ? pending
@@ -2614,6 +2616,106 @@ ApplicationWindow {
                         Qt.callLater(() => project.run("clip.set-crop", crop))
                     }
 
+                    // Fit, Stretch or Original size: the selected picture's motion for each ({x, y, scale, sx, sy,
+                    // rotation, corners}), from where its track puts it (pic: c0, c1, w1, h1) and the project's frame.
+                    function placement(how) {
+                        const q = pic
+                        if (q === null || !(q.w1 > 0) || !(q.h1 > 0)) return null
+                        const f = project.canvas.frame
+                        const fcx = f.x + f.width / 2, fcy = f.y + f.height / 2
+                        let scale = 1, sx = 1, sy = 1, cx = fcx, cy = fcy
+                        if (how === "fit") {
+                            const aspect = q.w1 / q.h1
+                            const w = aspect >= f.width / f.height ? f.width : f.height * aspect
+                            scale = w / q.w1
+                        } else if (how === "stretch") {
+                            sx = f.width / q.w1
+                            sy = f.height / q.h1
+                        } else {
+                            // Its own pixels: one of its pixels to one pixel of the exported frame, where it is now.
+                            if (!(q.nw > 0)) return null
+                            const kept = 1 - (q.crop[0] || 0) - (q.crop[2] || 0)
+                            scale = q.nw * kept * (f.width / project.canvas.width) / q.w1
+                            cx = q.cx
+                            cy = q.cy
+                        }
+                        const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
+                        const values = { scale: clamp(scale, 0.05, 10), sx: clamp(sx, 0.05, 20), sy: clamp(sy, 0.05, 20) }
+                        values.x = Math.round(clamp(cx - q.c0x - (q.c1x - q.c0x) * values.scale * values.sx, -3840, 3840))
+                        values.y = Math.round(clamp(cy - q.c0y - (q.c1y - q.c0y) * values.scale * values.sy, -2160, 2160))
+                        if (how !== "original") {
+                            values.rotation = 0
+                            values.corners = [0, 0, 0, 0, 0, 0, 0, 0]
+                        }
+                        return values
+                    }
+                    function place(how) {
+                        const v = placement(how)
+                        if (v !== null) window.setKeyframe(v)
+                    }
+
+                    // Right-click on the canvas: what is under the pointer is selected, and its menu opens.
+                    TapHandler {
+                        objectName: "canvasMenuTap"
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (point) => {
+                            const id = transformEditor.overlayAt(point.position) || transformEditor.pictureAt(point.position)
+                            if (id === "") return
+                            timeline.selectedClip = id
+                            canvasMenu.openFor(id)
+                        }
+                    }
+                    Menu {
+                        id: canvasMenu
+                        objectName: "canvasMenu"
+                        property string clipId: ""
+                        // The clip as project.tracks lists it (its pins), and whether it is a picture (video).
+                        property var target: null
+                        readonly property bool picture: window.selectedVideo !== null && window.selectedVideo.id === clipId
+                        readonly property bool held: target !== null && target.canvasPinned === true
+                        function openFor(id) {
+                            clipId = id
+                            target = null
+                            for (const t of project.tracks)
+                                for (const c of t.clips)
+                                    if (c.id === id) target = c
+                            popup()
+                        }
+                        MenuItem {
+                            objectName: "fitToViewport"
+                            text: qsTr("Fit to Viewport")
+                            visible: canvasMenu.picture
+                            height: visible ? implicitHeight : 0
+                            enabled: !canvasMenu.held
+                            onTriggered: Qt.callLater(() => transformEditor.place("fit"))
+                        }
+                        MenuItem {
+                            objectName: "stretchToViewport"
+                            text: qsTr("Stretch to Viewport")
+                            visible: canvasMenu.picture
+                            height: visible ? implicitHeight : 0
+                            enabled: !canvasMenu.held
+                            onTriggered: Qt.callLater(() => transformEditor.place("stretch"))
+                        }
+                        MenuItem {
+                            objectName: "originalSize"
+                            text: qsTr("Return to Original Size")
+                            visible: canvasMenu.picture
+                            height: visible ? implicitHeight : 0
+                            enabled: !canvasMenu.held && transformEditor.pic !== null && transformEditor.pic.nw > 0
+                            onTriggered: Qt.callLater(() => transformEditor.place("original"))
+                        }
+                        MenuSeparator { visible: canvasMenu.picture }
+                        MenuItem {
+                            objectName: "canvasPin"
+                            text: canvasMenu.held ? qsTr("Unpin from the canvas") : qsTr("Pin on the canvas")
+                            onTriggered: {
+                                const id = canvasMenu.clipId, pin = !canvasMenu.held
+                                Qt.callLater(() => project.run("clip.pin", { clip: id, canvas: pin }))
+                            }
+                        }
+                    }
+
                     // A click picks what is under it: a callout or annotation first, then the top picture.
                     TapHandler {
                         objectName: "canvasPick"
@@ -2680,6 +2782,7 @@ ApplicationWindow {
                             id: bodyDrag
                             objectName: "pictureDrag"
                             target: null
+                            enabled: !transformEditor.pinned
                             onActiveChanged: {
                                 if (active) {
                                     body.cropping = (centroid.modifiers & Qt.AltModifier) !== 0
@@ -2706,12 +2809,12 @@ ApplicationWindow {
                             }
                             onCentroidChanged: if (active) follow(transformEditor.mapFromItem(null, centroid.scenePosition))
                         }
-                        HoverHandler { cursorShape: bodyDrag.active ? (body.cropping ? Qt.CrossCursor : Qt.ClosedHandCursor) : Qt.OpenHandCursor }
+                        HoverHandler { cursorShape: transformEditor.pinned ? Qt.ArrowCursor : bodyDrag.active ? (body.cropping ? Qt.CrossCursor : Qt.ClosedHandCursor) : Qt.OpenHandCursor }
                     }
 
                     // Corner handles (0-3, clockwise from top-left) and edge handles (4-7: top, right, bottom, left).
                     Repeater {
-                        model: transformEditor.editing ? 8 : 0
+                        model: transformEditor.editing && !transformEditor.pinned ? 8 : 0
                         Rectangle {
                             id: handle
                             required property int index

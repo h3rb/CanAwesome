@@ -229,6 +229,8 @@ public:
                     {QStringLiteral("c1x"), c1.x()}, {QStringLiteral("c1y"), c1.y()},
                     {QStringLiteral("w1"), still.rect.width() / pictureUnit}, {QStringLiteral("h1"), still.rect.height() / pictureUnit},
                     {QStringLiteral("crop"), QVariantList{place.crop.left, place.crop.top, place.crop.right, place.crop.bottom}},
+                    // The picture's own size in pixels, for Return to Original Size.
+                    {QStringLiteral("nw"), l.frame->width}, {QStringLiteral("nh"), l.frame->height},
                 });
             }
             layers_.push_back(std::move(l));
