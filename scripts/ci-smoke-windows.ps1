@@ -38,11 +38,13 @@ function Invoke-Check([string]$name, [string]$exe, [string[]]$arguments) {
     $err = Join-Path $logs "$name.err.txt"
     $p = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $Work -PassThru -NoNewWindow `
         -RedirectStandardOutput $out -RedirectStandardError $err
-    if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
-        Stop-Process -Id $p.Id -Force
-        return [pscustomobject]@{ code = "timeout"; text = "" }
+    $finished = $p.WaitForExit($TimeoutSeconds * 1000)
+    if (-not $finished) {
+        Write-Host "     $name still running after $TimeoutSeconds s; stopping it"
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
     }
     $text = ((Get-Content -Raw $out -ErrorAction SilentlyContinue) + (Get-Content -Raw $err -ErrorAction SilentlyContinue))
+    if (-not $finished) { return [pscustomobject]@{ code = "timeout"; text = $text } }
     [pscustomobject]@{ code = $p.ExitCode; text = $text }
 }
 
@@ -78,7 +80,8 @@ Report "edit test" ($r.code -eq 0) "exit $($r.code)"
 
 # 4. Crash recovery: the crash run exits at once without clean-up, so only the recovery's verdict counts.
 $journal = Join-Path $Work "j.canawesome"
-$null = Invoke-Check "journal-crash" $gui @("--journal-crash", $journal, $a, $b)
+$r = Invoke-Check "journal-crash" $gui @("--journal-crash", $journal, $a, $b)
+Report "crash run exits" ($r.code -ne "timeout" -and $r.text -match "exiting without clean-up") "exit $($r.code)"
 $r = Invoke-Check "journal-recover" $gui @("--journal-recover", $journal)
 Report "crash recovery" ($r.code -eq 0 -and $r.text -match "same project: yes") "exit $($r.code)"
 
