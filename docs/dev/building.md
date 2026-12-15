@@ -91,6 +91,10 @@ On Windows the build copies FFmpeg's DLLs next to `canawesome.exe` and `canaweso
 | `CANAWESOME_WITH_ONNX` | `OFF` | Fetches Microsoft's prebuilt ONNX Runtime 1.32.0 (MIT, CPU) and the YuNet face model (MIT, 230 KB), both pinned by SHA-256, for the face effects (`faces.find`). The runtime and `models/face_detection_yunet_2023mar.onnx` are copied next to the app and installed with it |
 | `CANAWESOME_WARNINGS_AS_ERRORS` | `OFF` | On in CI and release builds |
 
+## Build stamp
+
+Every build stamps itself with the pull request it comes from and the day (UTC) it was built: `cmake/BuildStamp.cmake` runs on each build (target `canawesome_buildstamp`) and writes `BuildStamp.h`, which `core::buildInfo()` and `core::buildSummary()` read. The About dialog and the splash show the line, e.g. `Version 0.1.0 · PR 202 · Built 2026-12-15`. Nothing needs passing: the PR is the newest `Merge pull request #N` on the first-parent line, with the short commit added (`202+1a2b3c4`) when commits follow it. `CANAWESOME_BUILD_PR` in the environment overrides it, and GitHub Actions pull request runs take it from `GITHUB_REF`. The header is rewritten only when a value changes.
+
 ## Speech models
 
 Transcription (`CANAWESOME_WITH_WHISPER=ON`) needs a whisper.cpp model file, which is not in the repository or the installer. In the app, selecting a clip with sound shows **Get speech model (142 MB)** until one is installed: it downloads `ggml-base.en.bin` into the user's models folder (`speech.download` for other models). Or download one yourself, such as `ggml-base.en.bin` (148 MB, English) or `ggml-base.bin` (multilingual), from huggingface.co/ggerganov/whisper.cpp, and put it in `models/` next to the executable or in the user's data folder (`%APPDATA%\CanAwesome\models` on Windows). `CANAWESOME_WHISPER_MODEL` names a file anywhere. For development, `third_party/whisper-models/` is ignored by git.

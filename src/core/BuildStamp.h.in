@@ -1,0 +1,8 @@
+// SPDX-FileCopyrightText: 2026 Entergalactic LC
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Generated on every build by cmake/BuildStamp.cmake from src/core/BuildStamp.h.in. Do not edit.
+#pragma once
+
+#define CANAWESOME_BUILD_PR     "@CANAWESOME_BUILD_PR@"
+#define CANAWESOME_BUILD_COMMIT "@CANAWESOME_BUILD_COMMIT@"
+#define CANAWESOME_BUILD_DATE   "@CANAWESOME_BUILD_DATE@"

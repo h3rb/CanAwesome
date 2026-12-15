@@ -12,6 +12,8 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 
+#include "canawesome/core/BuildInfo.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -152,6 +154,7 @@ Picture loadPicture(const RECT& work)
 }
 
 Picture g_picture;
+wchar_t g_buildLine[160] = L""; // version, PR and build day, as the About dialog shows them
 unsigned g_paintedVersion = ~0u;
 bool g_paintedLibrary = false;
 
@@ -194,6 +197,25 @@ void paint(HDC target)
     DrawTextW(buffer, line, -1, &textRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     SelectObject(buffer, oldFont);
     DeleteObject(font);
+
+    // The version, PR and build day, centred at the very bottom, in the font and size the About dialog's text has
+    // (Qt's default font on Windows is the message font).
+    if (g_buildLine[0] != L'\0') {
+        NONCLIENTMETRICSW metrics{};
+        metrics.cbSize = sizeof metrics;
+        const UINT dpi = GetDpiForWindow(g_window.load());
+        if (dpi != 0 && SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof metrics, &metrics, 0, dpi)) {
+            metrics.lfMessageFont.lfQuality = CLEARTYPE_QUALITY;
+            HFONT buildFont = CreateFontIndirectW(&metrics.lfMessageFont);
+            HGDIOBJ oldBuildFont = SelectObject(buffer, buildFont);
+            SetTextColor(buffer, RGB(128, 134, 156));
+            const int margin = static_cast<int>(std::lround(6.0 * dpi / 96.0));
+            RECT buildRect{margin, 0, w - margin, h - margin};
+            DrawTextW(buffer, g_buildLine, -1, &buildRect, DT_CENTER | DT_BOTTOM | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            SelectObject(buffer, oldBuildFont);
+            DeleteObject(buildFont);
+        }
+    }
 
     const int barLeft = static_cast<int>(w * 0.37);
     const int barRight = static_cast<int>(w * 0.63);
@@ -272,6 +294,10 @@ void run()
     monitor.cbSize = sizeof monitor;
     GetMonitorInfoW(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY), &monitor);
     g_picture = loadPicture(monitor.rcWork);
+    const std::string build = canawesome::core::buildSummary();
+    const int written = MultiByteToWideChar(CP_UTF8, 0, build.data(), static_cast<int>(build.size()), g_buildLine,
+                                            static_cast<int>(std::size(g_buildLine)) - 1);
+    g_buildLine[(std::max)(written, 0)] = L'\0';
     if (g_picture.bitmap != nullptr && !g_closing.load()) {
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof wc;

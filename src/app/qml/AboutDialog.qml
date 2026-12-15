@@ -57,6 +57,7 @@ Dialog {
             wrapMode: Text.WordWrap
             textFormat: Text.StyledText
             text: "<b>" + qsTr("CanAwesome %1").arg(appVersion) + "</b>" + (portableMode ? qsTr(" (portable)") : "")
+                  + "<br>" + buildSummary
                   + "<br>" + qsTr("Copyright © 2026 Entergalactic LC. Free software under the GNU General Public License, version 3 or later, with no warranty.")
                   + "<br>" + qsTr("Built with Qt %1.").arg(qtVersion)
         }
