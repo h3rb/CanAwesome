@@ -11,6 +11,10 @@ import CanAwesome
 // go. Moves and trims snap to the playhead, the markers and other clips' edges. Ctrl+wheel zooms around the
 // pointer, the wheel scrolls; zoom 1 fits the whole project. A ruler on top shows the time. Right-click a
 // clip for cut, copy, paste, delete, properties and more; right-click empty space on a track to paste there.
+// A clip let go over others goes on the track beside them, or a new one (in front, or behind when let go high in the
+// row). A filter clip let go on a video track goes in a filter layer just in front of it. Filters attached to a clip
+// show as bands along its top, transitions as wedges at its ends, and a transition between clips on two video
+// tracks as a checkered band joining them.
 Rectangle {
     id: strip
     required property ProjectController project
@@ -144,20 +148,117 @@ Rectangle {
         const i = project.tracks.findIndex(t => t.kind === "composite")
         return i < 0 ? project.tracks.length : i
     }
+    // Where a new track that makes the picture goes in (core's Project::pictureTop): under the whole-picture
+    // filter tracks (and the zoom and caption tracks among and over them), so those filters still cover it.
+    function pictureTop() {
+        const top = compositeAt()
+        let i = top
+        let whole = false
+        while (i > 0) {
+            const t = project.tracks[i - 1]
+            if (t.kind !== "zoom" && t.kind !== "caption" && !(t.kind === "filter" && t.whole === true)) break
+            whole = whole || t.kind === "filter"
+            --i
+        }
+        return whole ? i : top
+    }
+    function trackLabel(i) {
+        const t = project.tracks[i]
+        return t === undefined ? "" : t.name !== "" ? t.name : qsTr("Track %1").arg(i + 1)
+    }
+    // Whether track i has room for [from, from + length), leaving clip `except` out.
+    function roomOn(i, from, length, except) {
+        const t = project.tracks[i]
+        return t !== undefined && t.clips.every(c => c.id === except || c.start + c.duration <= from + 1e-6 || from + length <= c.start + 1e-6)
+    }
+    // Something of `kind` let go on row r over clips already there, `fy` pixels down the row: it goes on the track
+    // beside it (behind, the row above, when let go in the row's top third; else in front, the row below) when that
+    // track is of its kind and has room, else on a new track there. Returns {track, newTrackAt, label}.
+    function besideOccupied(r, fy, from, length, except, kind) {
+        const front = fy >= rowHeight * 0.35
+        const n = front ? r + 1 : r - 1
+        if (n >= 0 && n < project.tracks.length && project.tracks[n].kind === kind && roomOn(n, from, length, except))
+            return { track: n, newTrackAt: -1, label: qsTr("On %1: it would overlap a clip here").arg(trackLabel(n)) }
+        const at = front ? Math.min(r + 1, Math.max(r, pictureTop())) : r
+        return { track: -1, newTrackAt: at, label: front ? qsTr("New track in front: it would overlap a clip here")
+                                                         : qsTr("New track behind: it would overlap a clip here") }
+    }
+    // A transition let go where two video clips on different tracks overlap goes on the one in front (the lower row)
+    // for as long as they overlap (up to 5 s): at its start when it comes in over the other, at its end when it
+    // leaves to it. The clip under the pointer is the one in front when it can be, and the end nearer the pointer
+    // wins. A clip that starts and ends inside the other gets the transition's own length. Returns the drop's
+    // fields for dropTargetAt, or null.
+    function overlapAt(r, at) {
+        const tracks = project.tracks
+        if (r < 0 || r >= tracks.length || tracks[r].kind !== "video") return null
+        const playing = t => t.clips.find(c => !c.plugin && c.start <= at && at < c.start + c.duration)
+        const here = playing(tracks[r])
+        if (here === undefined) return null
+        let best = null
+        for (let i = 0; i < tracks.length; ++i) {
+            if (i === r || tracks[i].kind !== "video") continue
+            const other = playing(tracks[i])
+            if (other === undefined) continue
+            const front = i > r ? other : here
+            const back = i > r ? here : other
+            const frontEnd = front.start + front.duration, backEnd = back.start + back.duration
+            const from = Math.max(front.start, back.start), to = Math.min(frontEnd, backEnd)
+            if (to - from < 0.1) continue
+            const startsIn = front.start >= back.start - 1e-6, endsIn = frontEnd <= backEnd + 1e-6
+            for (const edge of ["start", "end"]) {
+                if (edge === "start" ? !startsIn : !endsIn) continue // the front clip's end is not over the other
+                const score = (front === here ? 0 : 1e6) + Math.abs(at - (edge === "start" ? front.start : frontEnd)) + Math.abs(i - r) * 1e-3
+                if (best === null || score < best.score)
+                    best = { score: score, i: i, front: front, back: back, edge: edge, inside: startsIn && endsIn, from: from, to: to }
+            }
+        }
+        if (best === null) return null
+        const front = best.front, frontEnd = front.start + front.duration
+        const seconds = best.inside ? 0 : Math.min(5, best.to - best.from)
+        const length = seconds > 0 ? seconds : Math.min(1, front.duration / 2)
+        return { track: Math.max(best.i, r), clip: front.id, edge: best.edge, clipStart: front.start, clipDuration: front.duration,
+                 overlap: true, backTrack: Math.min(best.i, r), seconds: seconds,
+                 hintFrom: best.edge === "start" ? front.start : frontEnd - length, hintTo: best.edge === "start" ? front.start + length : frontEnd,
+                 label: qsTr("Transition between %1 and %2").arg(front.name).arg(best.back.name) }
+    }
+
     // Where something dragged to (x, y) would land. `need` is the track kind it goes on (video, audio, overlay,
     // filter), "zoom" or "caption" (their one track, made when needed), "template" (a track of its own at the
-    // back), "composite" (the divider) or a clip: "clip:video" (transitions, motion) or "clip:text" (fonts).
+    // back), "composite" (the divider) or a clip: "clip:video" (motion), "clip:transition" (a transition: also
+    // where two video clips overlap) or "clip:text" (fonts). `length` (seconds) is how long it is, when known: a
+    // clip that would overlap others goes on a track beside them. A filter let go on a video clip attaches to it.
     // Returns {ok, at (seconds), track (an existing track's index, or -1), newTrackAt (where a new track goes
-    // in, or -1), clip, edge ("start" or "end": the clip's nearer half), clipStart, clipDuration}.
-    function dropTargetAt(x, y, need) {
+    // in, or -1), clip, edge ("start" or "end": the clip's nearer half), clipStart, clipDuration, label (what
+    // will happen, when it is not plain)}, with attach and length for a filter on a clip, and overlap, backTrack,
+    // seconds, hintFrom and hintTo for a transition between two clips.
+    function dropTargetAt(x, y, need, length) {
         const n = project.tracks.length
         const rel = y - rowsTop
         const r = Math.floor(rel / rowHeight)
         const fy = rel - r * rowHeight
         const at = snap(toSeconds(Math.max(header, x)), "")
-        const out = { ok: true, at: at, track: -1, newTrackAt: -1, clip: "", edge: "start", clipStart: 0, clipDuration: 0 }
+        const len = length > 0 ? length : 0
+        const out = { ok: true, at: at, track: -1, newTrackAt: -1, clip: "", edge: "start", clipStart: 0, clipDuration: 0, label: "" }
         const row = r >= 0 && r < n ? project.tracks[r] : null
         const divider = compositeAt()
+        if (need === "clip:transition") {
+            const o = overlapAt(r, at)
+            if (o !== null) return Object.assign(out, o)
+            need = "clip:video"
+        }
+        if (need === "filter" && row !== null && row.kind === "video") {
+            const c = row.clips.find(c => !c.plugin && c.start <= at && at < c.start + c.duration)
+            if (c !== undefined) {
+                out.track = r
+                out.clip = c.id
+                out.attach = true
+                out.clipStart = c.start
+                out.clipDuration = c.duration
+                out.length = len > 0 ? len : 5
+                out.label = qsTr("Attach to %1").arg(c.name)
+                return out
+            }
+        }
         if (need === "clip:video" || need === "clip:text") {
             const texts = ["title", "lower-third", "callout", "step"]
             const fits = c => need === "clip:video" ? !c.plugin && row.kind === "video" : texts.indexOf(c.plugin) >= 0
@@ -196,11 +297,63 @@ Rectangle {
             return out
         }
         if (row !== null && row.kind === need && fy > 7 && fy < rowHeight - 7) {
+            if (len > 0 && (need === "video" || need === "audio" || need === "overlay") && !roomOn(r, at, len, "")) {
+                const b = besideOccupied(r, fy, at, len, "", need)
+                out.track = b.track
+                out.newTrackAt = b.newTrackAt
+                out.label = b.label
+                return out
+            }
             out.track = r
             return out
         }
-        out.newTrackAt = need === "filter" ? boundary : Math.min(boundary, divider)
+        out.newTrackAt = need === "filter" ? boundary : Math.min(boundary, pictureTop())
         return out
+    }
+
+    // A clip `c` dragged from row `fromRow` to row r (its middle `fy` pixels down that row), to start at `start`:
+    // where it goes when that is not simply there. A filter clip let go on a video track goes in a filter layer just
+    // in front of it (one already there with room, or a new one); a clip that would overlap others goes on a track
+    // beside them (besideOccupied). Returns a drop hint (as dropTargetAt's) or null.
+    function moveTarget(c, fromRow, r, fy, start) {
+        const tracks = project.tracks
+        const from = tracks[fromRow], to = tracks[r]
+        if (from === undefined || to === undefined) return null
+        if ((c.plugin || "") === "filter" && to.kind === "video") {
+            const n = r + 1
+            if (n < tracks.length && tracks[n].kind === "filter" && tracks[n].whole !== true && roomOn(n, start, c.duration, c.id))
+                return { ok: true, at: start, track: n, newTrackAt: -1, clip: "", layer: true,
+                         label: qsTr("Into the filter layer in front of %1").arg(trackLabel(r)) }
+            return { ok: true, at: start, track: -1, newTrackAt: n, clip: "", layer: true,
+                     label: qsTr("New filter layer in front of %1: it changes it and what is behind it").arg(trackLabel(r)) }
+        }
+        if (to.kind !== from.kind || (to.kind !== "video" && to.kind !== "audio" && to.kind !== "overlay")) return null
+        if (roomOn(r, start, c.duration, c.id)) return null
+        return Object.assign({ ok: true, at: start, clip: "" }, besideOccupied(r, fy, start, c.duration, c.id, to.kind))
+    }
+    // Lets go of a clip move that moveTarget redirected: onto that track, or a new one made for it, in one undo step.
+    function moveInto(c, start, hint, kind) {
+        const id = c.id, at = start, h = hint
+        const f = project.filters.find(x => x.id === id)
+        const scope = f !== undefined ? f.params.scope : undefined
+        Qt.callLater(() => {
+            const before = project.undoCount()
+            project.beginUndoGroup(h.layer ? qsTr("Move filter into a layer") : qsTr("Move clip"))
+            let ok = false
+            try {
+                let track = h.track >= 0 ? project.tracks[h.track].id : ""
+                if (track === "") {
+                    const t = project.run("track.add", { kind: h.layer ? "filter" : kind, at: h.newTrackAt, name: h.layer ? qsTr("Filter layer") : "" })
+                    track = t ? t.id : ""
+                }
+                ok = track !== "" && project.run("clip.move", { clip: id, start: at, track: track }) !== undefined
+                // A layer changes what is behind it: a filter for the finished frame or what is in front no longer fits.
+                if (ok && h.layer && (scope === "frame" || scope === "above")) project.run("filter.set", { clip: id, scope: "below" })
+            } finally {
+                project.endUndoGroup()
+            }
+            if (!ok && project.undoCount() > before) project.undo()
+        })
     }
 
     // Whether a clip of `plugin` ("" for media) may go on a track of `kind` (as core's place() decides).
@@ -472,7 +625,8 @@ Rectangle {
 
                         x: strip.timeX(shownStart)
                         y: 3 + trackOffset * strip.rowHeight
-                        z: busy || following ? 2 : 0
+                        // Over its neighbours when filters attached to it run on past its end.
+                        z: busy || following ? 2 : (modelData.attached || []).length > 0 ? 1 : 0
                         width: Math.max(2, shownDuration * strip.pxPerSecond)
                         height: strip.rowHeight - 6
                         radius: 4
@@ -669,6 +823,16 @@ Rectangle {
                                         strip.selectedClip = clip.modelData.id
                                         return
                                     }
+                                    // Over other clips, or a filter over a video track: where moveTarget sends it.
+                                    const hint = strip.dropHint
+                                    strip.dropHint = null
+                                    if (hint !== null && hint.ok && (hint.track >= 0 || hint.newTrackAt >= 0)) {
+                                        const c = clip.modelData, start = clip.liveStart
+                                        clip.reset()
+                                        strip.endGesture()
+                                        strip.moveInto(c, start, hint, row.modelData.kind)
+                                        return
+                                    }
                                     const params = { clip: clip.modelData.id, start: clip.liveStart }
                                     const to = row.index + clip.trackOffset
                                     if (clip.trackOffset !== 0) params.track = strip.project.tracks[to].id
@@ -683,6 +847,9 @@ Rectangle {
                                     strip.followGesture(clip.modelData, clip.liveStart - clip.modelData.start, 0, 0)
                                     const rowY = row.y + clip.height / 2 + translation.y + strip.rowsTop
                                     clip.trackOffset = strip.trackIndexAt(rowY) - row.index
+                                    const to = row.index + clip.trackOffset
+                                    strip.dropHint = strip.moveTarget(clip.modelData, row.index, to,
+                                                                      rowY - strip.rowsTop - to * strip.rowHeight, clip.liveStart)
                                 }
                             }
                         }
@@ -746,6 +913,227 @@ Rectangle {
                                                            clip.modelData.id)
                                     clip.liveDuration = Math.max(0.01, end - clip.modelData.start)
                                     strip.followGesture(clip.modelData, 0, 0, clip.liveDuration - clip.modelData.duration)
+                                }
+                            }
+                        }
+
+                        // Its transitions: a wedge over the part each plays, from the clip's edge. Drag the wedge's
+                        // inner edge to make it longer or shorter.
+                        Repeater {
+                            id: wedges
+                            // For the delegates, where `clip` is an Item's own property.
+                            readonly property var host: clip.modelData
+                            readonly property real hostWidth: clip.width
+                            readonly property real hostHeight: clip.height
+                            model: [{ key: "transitionIn", at: "start" }, { key: "transitionOut", at: "end" }]
+                            delegate: Item {
+                                id: wedge
+                                required property var modelData
+                                readonly property var t: wedges.host[modelData.key] || null
+                                readonly property bool atStart: modelData.at === "start"
+                                property real liveDuration: -1
+                                readonly property real seconds: liveDuration >= 0 ? liveDuration : t !== null ? t.duration : 0
+                                objectName: "transitionWedge"
+                                visible: t !== null && wedges.hostWidth > 12
+                                width: Math.min(wedges.hostWidth, seconds * strip.pxPerSecond)
+                                height: wedges.hostHeight
+                                x: atStart ? 0 : wedges.hostWidth - width
+                                z: 3
+                                Canvas {
+                                    anchors.fill: parent
+                                    onWidthChanged: requestPaint()
+                                    onPaint: {
+                                        const ctx = getContext("2d")
+                                        ctx.reset()
+                                        ctx.fillStyle = "rgba(255,255,255,0.2)"
+                                        ctx.strokeStyle = "rgba(255,255,255,0.75)"
+                                        ctx.lineWidth = 1
+                                        ctx.beginPath()
+                                        // From nothing at the clip's edge to all of it where the transition ends.
+                                        if (wedge.atStart) {
+                                            ctx.moveTo(0, height)
+                                            ctx.lineTo(width, 0)
+                                            ctx.lineTo(0, 0)
+                                        } else {
+                                            ctx.moveTo(width, height)
+                                            ctx.lineTo(0, 0)
+                                            ctx.lineTo(width, 0)
+                                        }
+                                        ctx.closePath()
+                                        ctx.fill()
+                                        ctx.beginPath()
+                                        ctx.moveTo(wedge.atStart ? 0 : width, height)
+                                        ctx.lineTo(wedge.atStart ? width : 0, 0)
+                                        ctx.stroke()
+                                    }
+                                }
+                                Rectangle {
+                                    objectName: "transitionGrip"
+                                    visible: wedge.width > 10
+                                    x: wedge.atStart ? wedge.width - width / 2 - 1 : -width / 2 + 1
+                                    width: 6
+                                    height: parent.height
+                                    radius: 2
+                                    color: wedgeDrag.active || wedgeHover.hovered ? "#fde68a" : "transparent"
+                                    HoverHandler { id: wedgeHover; cursorShape: Qt.SizeHorCursor }
+                                    ToolTip.visible: wedgeHover.hovered && !wedgeDrag.active
+                                    ToolTip.delay: 400
+                                    ToolTip.text: wedge.t === null ? "" : qsTr("%1, %2 s: drag to make it longer or shorter")
+                                                                         .arg(wedge.t.type).arg(wedge.seconds.toFixed(2))
+                                    DragHandler {
+                                        id: wedgeDrag
+                                        target: null
+                                        yAxis.enabled: false
+                                        onTranslationChanged: {
+                                            const d = (wedge.atStart ? 1 : -1) * translation.x / strip.pxPerSecond
+                                            wedge.liveDuration = Math.max(0.1, Math.min(5, wedges.host.duration, wedge.t.duration + d))
+                                        }
+                                        onActiveChanged: {
+                                            if (active || wedge.t === null) return
+                                            const seconds = wedge.liveDuration
+                                            wedge.liveDuration = -1
+                                            if (seconds > 0 && Math.abs(seconds - wedge.t.duration) > 1e-3)
+                                                strip.runLater("clip.set-transition", { clip: wedges.host.id, type: wedge.t.type,
+                                                                                        duration: seconds, at: wedge.modelData.at })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Filters attached to the clip: a band along its top from where each starts, as long as it lasts
+                        // (past the clip's end it goes on over what follows on the track). Click one to change it in the
+                        // inspector, drag it along the clip, drag its ends to trim it; right-click to delete it.
+                        Repeater {
+                            id: attachedBands
+                            // For the delegates, where `clip` is an Item's own property.
+                            readonly property var host: clip.modelData
+                            model: (clip.modelData.attached || []).length
+                            delegate: Rectangle {
+                                id: band
+                                required property int index
+                                readonly property var a: (attachedBands.host.attached || [])[index] || ({ id: "", start: 0, duration: 0, name: "" })
+                                readonly property bool selected: strip.selectedClip === a.id
+                                property real liveStart: a.start
+                                property real liveDuration: a.duration
+                                readonly property bool busy: bandMove.active || bandLeft.active || bandRight.active
+                                objectName: "attachedFilter"
+                                x: ((busy ? liveStart : a.start) - attachedBands.host.start) * strip.pxPerSecond
+                                y: 1
+                                z: 5
+                                width: Math.max(6, (busy ? liveDuration : a.duration) * strip.pxPerSecond)
+                                height: 10
+                                radius: 3
+                                color: busy ? "#e0527f" : selected ? "#cc3f6c" : "#a8325a"
+                                border.color: selected ? "#f4f4f5" : "#fb7aa5"
+                                border.width: 1
+                                function reset() {
+                                    liveStart = Qt.binding(() => a.start)
+                                    liveDuration = Qt.binding(() => a.duration)
+                                }
+                                Label {
+                                    x: 5
+                                    width: parent.width - 8
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    visible: parent.width > 40
+                                    elide: Text.ElideRight
+                                    font.pixelSize: 8
+                                    color: "#fdf2f8"
+                                    text: band.a.name
+                                }
+                                HoverHandler { id: bandHover }
+                                ToolTip.visible: bandHover.hovered && !band.busy
+                                ToolTip.delay: 400
+                                ToolTip.text: qsTr("%1, attached to this clip. Click to change it, drag to move it, drag its ends to trim it")
+                                                  .arg(band.a.name)
+                                TapHandler {
+                                    gesturePolicy: TapHandler.WithinBounds
+                                    onTapped: strip.selectedClip = band.a.id
+                                }
+                                TapHandler {
+                                    acceptedButtons: Qt.RightButton
+                                    gesturePolicy: TapHandler.WithinBounds
+                                    onPressedChanged: {
+                                        if (!pressed) return
+                                        strip.selectedClip = band.a.id
+                                        attachedMenu.openFor(band.a)
+                                    }
+                                }
+                                Item {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 4
+                                    anchors.rightMargin: 4
+                                    DragHandler {
+                                        id: bandMove
+                                        target: null
+                                        yAxis.enabled: false
+                                        onActiveChanged: {
+                                            if (active) {
+                                                strip.selectedClip = band.a.id
+                                                return
+                                            }
+                                            const to = band.liveStart
+                                            const changed = Math.abs(to - band.a.start) > 1e-6
+                                            band.reset()
+                                            if (changed) strip.runLater("clip.move", { clip: band.a.id, start: to })
+                                        }
+                                        onTranslationChanged: {
+                                            const h = attachedBands.host
+                                            const t = strip.snap(band.a.start + translation.x / strip.pxPerSecond, band.a.id)
+                                            band.liveStart = Math.max(h.start, Math.min(h.start + h.duration - 0.01, t))
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    width: 4
+                                    height: parent.height
+                                    radius: 2
+                                    color: bandLeft.active || bandLeftHover.hovered ? "#f4f4f5" : "transparent"
+                                    HoverHandler { id: bandLeftHover; cursorShape: Qt.SizeHorCursor }
+                                    DragHandler {
+                                        id: bandLeft
+                                        target: null
+                                        yAxis.enabled: false
+                                        onActiveChanged: {
+                                            if (active) return
+                                            const to = band.liveStart
+                                            const changed = Math.abs(to - band.a.start) > 1e-6
+                                            band.reset()
+                                            if (changed) strip.runLater("clip.trim", { clip: band.a.id, edge: "start", to: to })
+                                        }
+                                        onTranslationChanged: {
+                                            const h = attachedBands.host
+                                            const end = band.a.start + band.a.duration
+                                            let t = strip.snap(band.a.start + translation.x / strip.pxPerSecond, band.a.id)
+                                            t = Math.max(h.start, Math.min(t, end - 0.05, h.start + h.duration - 0.01))
+                                            band.liveStart = t
+                                            band.liveDuration = end - t
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    width: 4
+                                    height: parent.height
+                                    anchors.right: parent.right
+                                    radius: 2
+                                    color: bandRight.active || bandRightHover.hovered ? "#f4f4f5" : "transparent"
+                                    HoverHandler { id: bandRightHover; cursorShape: Qt.SizeHorCursor }
+                                    DragHandler {
+                                        id: bandRight
+                                        target: null
+                                        yAxis.enabled: false
+                                        onActiveChanged: {
+                                            if (active) return
+                                            const to = band.a.start + band.liveDuration
+                                            const changed = Math.abs(band.liveDuration - band.a.duration) > 1e-6
+                                            band.reset()
+                                            if (changed) strip.runLater("clip.trim", { clip: band.a.id, edge: "end", to: to })
+                                        }
+                                        onTranslationChanged: {
+                                            const end = strip.snap(band.a.start + band.a.duration + translation.x / strip.pxPerSecond, band.a.id)
+                                            band.liveDuration = Math.max(0.05, end - band.a.start)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -861,6 +1249,36 @@ Rectangle {
         }
     }
 
+    // A tag that says what a drop or a link does.
+    component HintLabel: Label {
+        id: hintLabel
+        property color tint: "#38bdf8"
+        font.pixelSize: 10
+        color: "#0b0b0d"
+        leftPadding: 4
+        rightPadding: 4
+        background: Rectangle { color: hintLabel.tint; radius: 2 }
+    }
+    // A fine pixel checkerboard in `tint`: what joins clips (a transition between two of them).
+    component Checker: Canvas {
+        id: checker
+        property color tint: "#38bdf8"
+        onTintChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.reset()
+            // Dark and light 2 px squares, so it reads over the pictures on the clips.
+            ctx.fillStyle = "#1b1b1f"
+            ctx.fillRect(0, 0, width, height)
+            ctx.fillStyle = checker.tint
+            const w = Math.min(width, 4000)
+            for (let y = 0; y < height; y += 2)
+                for (let x = (y / 2) % 2 * 2; x < w; x += 4) ctx.fillRect(x, y, 2, 2)
+        }
+    }
+
     // A menu entry with its shortcut on the right.
     component KeyItem: MenuItem {
         id: keyItem
@@ -967,6 +1385,94 @@ Rectangle {
         MenuItem { objectName: "clipPropertiesItem"; text: qsTr("Properties…"); onTriggered: clipMenu.act("properties") }
     }
 
+    // Right-click a filter attached to a clip.
+    Menu {
+        id: attachedMenu
+        objectName: "attachedMenu"
+        property var target: null
+        function openFor(a) {
+            target = a
+            popup()
+        }
+        MenuItem {
+            objectName: "attachedDelete"
+            text: qsTr("Delete filter")
+            onTriggered: strip.runLater("clip.delete", { clip: attachedMenu.target.id })
+        }
+    }
+
+    // Transitions between clips on different video tracks: the clip in front comes in over (or leaves to) the one
+    // behind it. Each is drawn as a band joining the two, as long as the transition. Click it to select the clip.
+    readonly property var transitionLinks: {
+        const out = []
+        const tracks = project.tracks
+        const touching = (a, b) => a !== undefined && b !== undefined && Math.abs(a.start + a.duration - b.start) < 1e-6
+        for (let r = 0; r < tracks.length; ++r) {
+            if (tracks[r].kind !== "video") continue
+            const clips = tracks[r].clips
+            for (let k = 0; k < clips.length; ++k) {
+                const c = clips[k]
+                if ((c.plugin || "") !== "") continue
+                const end = c.start + c.duration
+                const spans = []
+                const tin = c.transitionIn, tout = c.transitionOut
+                if (tin && !touching(clips[k - 1], c)) spans.push({ from: c.start, to: c.start + tin.duration, type: tin.type })
+                if (tout && !(touching(c, clips[k + 1]) && clips[k + 1].transitionIn))
+                    spans.push({ from: end - tout.duration, to: end, type: tout.type })
+                for (const s of spans) {
+                    // The nearest video track behind it with a clip there.
+                    for (let b = r - 1; b >= 0; --b) {
+                        if (tracks[b].kind !== "video") continue
+                        const under = tracks[b].clips.find(o => !o.plugin && o.start < s.to - 1e-6 && s.from < o.start + o.duration - 1e-6)
+                        if (under === undefined) continue
+                        out.push({ from: s.from, to: s.to, back: b, front: r, clip: c.id, type: s.type, name: c.name, under: under.name })
+                        break
+                    }
+                }
+            }
+        }
+        return out
+    }
+    Repeater {
+        model: strip.transitionLinks
+        delegate: Item {
+            id: link
+            required property var modelData
+            objectName: "transitionLink"
+            x: strip.timeX(modelData.from)
+            // Across the gap over the clip in front; a line up to the clip behind when tracks lie between.
+            y: strip.rowsTop + modelData.front * strip.rowHeight - 5
+            width: Math.max(4, (modelData.to - modelData.from) * strip.pxPerSecond)
+            height: 10
+            z: 2
+            visible: x + width >= strip.header && x <= strip.width
+            Checker {
+                anchors.fill: parent
+                tint: "#fbbf24"
+                opacity: linkHover.hovered ? 1 : 0.8
+            }
+            Rectangle {
+                anchors.fill: parent
+                color: "transparent"
+                border.color: "#fbbf24"
+                radius: 2
+            }
+            Rectangle {
+                visible: link.modelData.front - link.modelData.back > 1
+                x: 1
+                width: 2
+                height: (link.modelData.front - link.modelData.back - 1) * strip.rowHeight + 2
+                y: -height
+                color: "#fbbf24"
+            }
+            HoverHandler { id: linkHover }
+            ToolTip.visible: linkHover.hovered
+            ToolTip.delay: 400
+            ToolTip.text: qsTr("%1 between %2 and %3").arg(modelData.type).arg(modelData.name).arg(modelData.under)
+            TapHandler { onTapped: strip.selectedClip = link.modelData.clip }
+        }
+    }
+
     // Right-click empty space on a track.
     Menu {
         id: spaceMenu
@@ -1047,14 +1553,22 @@ Rectangle {
         z: 5
         visible: strip.dropHint !== null
         readonly property var h: strip.dropHint || ({ ok: false, track: -1, newTrackAt: -1, at: 0, clip: "" })
+        readonly property string label: h.label !== undefined ? h.label : ""
         Rectangle {
             visible: parent.h.ok && parent.h.track >= 0 && parent.h.clip === ""
             x: strip.header
             y: strip.rowsTop + parent.h.track * strip.rowHeight
             width: strip.width - strip.header
             height: strip.rowHeight
-            color: "#2238bdf8"
-            border.color: "#38bdf8"
+            color: parent.h.layer === true ? "#22fb7aa5" : "#2238bdf8"
+            border.color: parent.h.layer === true ? "#fb7aa5" : "#38bdf8"
+            HintLabel {
+                x: 6
+                y: 2
+                visible: text !== ""
+                text: parent.parent.label
+                tint: parent.border.color
+            }
         }
         Rectangle {
             objectName: "newTrackLine"
@@ -1063,16 +1577,12 @@ Rectangle {
             y: strip.rowsTop + parent.h.newTrackAt * strip.rowHeight - 2
             height: 4
             radius: 2
-            color: "#38bdf8"
-            Label {
+            color: parent.h.layer === true ? "#fb7aa5" : "#38bdf8"
+            HintLabel {
                 x: strip.header + 6
                 y: parent.y < 16 ? 4 : -height
-                text: qsTr("New track here")
-                font.pixelSize: 10
-                color: "#0b0b0d"
-                leftPadding: 4
-                rightPadding: 4
-                background: Rectangle { color: "#38bdf8"; radius: 2 }
+                text: parent.parent.label !== "" ? parent.parent.label : qsTr("New track here")
+                tint: parent.color
             }
         }
         Rectangle {
@@ -1082,9 +1592,54 @@ Rectangle {
             height: parent.height
             color: "#38bdf8"
         }
+        // A filter attached to the clip under it: where it starts and how long it lasts (past the clip's end it
+        // goes on over what follows on the track).
+        Rectangle {
+            objectName: "attachHint"
+            visible: parent.h.ok && parent.h.attach === true
+            x: strip.timeX(parent.h.at)
+            y: strip.rowsTop + parent.h.track * strip.rowHeight + 2
+            width: Math.max(6, (parent.h.length || 0) * strip.pxPerSecond)
+            height: 10
+            radius: 3
+            color: "#ccfb7aa5"
+            border.color: "#fdf2f8"
+            HintLabel {
+                y: -height - 2
+                text: parent.parent.label
+                tint: "#fb7aa5"
+            }
+        }
+        // A transition between two overlapping clips: the band that joins them, as long as the overlap.
+        Item {
+            objectName: "overlapHint"
+            visible: parent.h.ok && parent.h.overlap === true
+            readonly property var h: parent.h
+            x: strip.timeX(h.hintFrom || 0)
+            y: strip.rowsTop + (h.track || 0) * strip.rowHeight - 6
+            width: Math.max(6, ((h.hintTo || 0) - (h.hintFrom || 0)) * strip.pxPerSecond)
+            height: 12
+            Checker {
+                anchors.fill: parent
+                tint: "#38bdf8"
+                opacity: 0.85
+            }
+            Rectangle {
+                anchors.fill: parent
+                color: "transparent"
+                border.color: "#38bdf8"
+                border.width: 2
+                radius: 3
+            }
+            HintLabel {
+                y: -height - 2
+                text: parent.parent.label
+                tint: "#38bdf8"
+            }
+        }
         // The end of the clip a transition or motion goes on.
         Rectangle {
-            visible: parent.h.ok && parent.h.clip !== ""
+            visible: parent.h.ok && parent.h.clip !== "" && parent.h.attach !== true && parent.h.overlap !== true
             readonly property real len: Math.min(parent.h.clipDuration / 2, 1)
             x: strip.timeX(parent.h.edge === "start" ? parent.h.clipStart : parent.h.clipStart + parent.h.clipDuration - len)
             y: strip.rowsTop + parent.h.track * strip.rowHeight + 2

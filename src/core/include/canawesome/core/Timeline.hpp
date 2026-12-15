@@ -92,6 +92,9 @@ struct Track {
     std::string name;
     bool hidden = false; // its pictures, callouts, captions or zooms are left out of the preview and the export
     bool muted = false;  // its clips' sound is left out
+    // A filter track for the whole picture: the one filters go on when none is named. It stays over every track
+    // that makes the picture (new tracks go in under it), so its filters change everything. Saved only when on.
+    bool whole = false;
     std::vector<Clip> clips;
 };
 
@@ -154,10 +157,28 @@ struct Project {
     [[nodiscard]] const Media* findMedia(const std::string& id) const;
     // The index of the composite divider, or the number of tracks when there is none.
     [[nodiscard]] std::size_t compositeIndex() const;
+    // Where a new track that makes the picture goes in: under the whole-picture filter tracks (and the zoom and
+    // caption tracks among and over them), before the divider.
+    [[nodiscard]] std::size_t pictureTop() const;
     [[nodiscard]] Json toJson() const;
     // Throws std::invalid_argument on a malformed or inconsistent project (overlaps, unknown media).
     static Project fromJson(const Json& j);
 };
+
+// Filters attached to a video clip (filter.attach): kept in the clip's params as "attached", each
+// {id, start (seconds from the clip's start), duration, params: a filter clip's scope, filters, fade, name}. They
+// move, trim and split with the clip and run only on its track ("layer"), from where they start for as long as
+// they last: past the clip's end they go on over whatever follows it on that track, and do nothing over a gap.
+struct AttachedFilter {
+    std::string id;
+    std::string host;       // the clip it is attached to
+    std::size_t track = 0;  // the host's track
+    Micros start = 0;       // on the timeline
+    Micros duration = 0;
+    Json params;            // scope "layer", and "target": the host's track index
+};
+// Every attached filter in the project, on the timeline, cut off at the project's end.
+std::vector<AttachedFilter> attachedFilters(const Project& p);
 
 // The shortest clip a trim or split may leave.
 constexpr Micros kMinClip = 1000;

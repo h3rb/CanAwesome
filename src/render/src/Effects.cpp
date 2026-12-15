@@ -411,7 +411,13 @@ std::vector<FilterStep> filterStepsAt(std::span<const FilterClip> clips, std::sp
         s.track = c.track;
         // After the composite divider a filter changes the finished frame, whatever its own scope.
         if (c.track > divider) s.scope = FilterScope::Frame;
-        if (s.scope == FilterScope::Layer) {
+        // A filter attached to a clip (core::AttachedFilter) names its track.
+        if (const auto target = c.params.find("target"); target != c.params.end() && target->is_number_integer()) {
+            const int i = target->get<int>();
+            if (i < 0 || i >= static_cast<int>(trackKinds.size()) || trackKinds[static_cast<std::size_t>(i)] != "video") continue;
+            s.scope = FilterScope::Layer;
+            s.target = i;
+        } else if (s.scope == FilterScope::Layer) {
             for (int i = std::min(c.track - 1, static_cast<int>(trackKinds.size()) - 1); i >= 0; --i) {
                 if (trackKinds[static_cast<std::size_t>(i)] == "video") {
                     s.target = i;
