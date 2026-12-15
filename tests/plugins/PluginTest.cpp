@@ -242,7 +242,9 @@ TEST_CASE("the built-in keys callout draws a cap per key on one panel")
     const int k = keys->addInstance(R"({"keys": "Ctrl + Shift + S"})");
     REQUIRE(keys->render(k, 0.0, shapes));
     CHECK(shapes.empty());
-    REQUIRE(keys->render(k, 0.5, shapes));
+    const bool drawn = keys->render(k, 0.5, shapes);
+    INFO("plugin error: " << keys->lastError());
+    REQUIRE(drawn);
     // The panel, then a cap and its name per key, with a "+" before each but the first.
     REQUIRE(shapes.size() == 9);
     CHECK(shapes[2].text == "Ctrl");

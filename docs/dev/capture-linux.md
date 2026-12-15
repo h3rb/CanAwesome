@@ -27,7 +27,7 @@ PipeWire audio nodes (mics, sink monitors) ─▶ one track each, same file
 |---|---|---|
 | `h264_vaapi` / `hevc_vaapi` | NV12 VA surface from the VA video processor (crop, scale, RGB to BT.709 NV12 in one GPU pass). DMA-BUF frames are imported with no copy; shared-memory frames are uploaded once. Without VPP, swscale converts on the CPU | Intel, AMD, and Mesa's d3d12 driver where WSL exposes `/dev/dri` |
 | `h264_nvenc` / `hevc_nvenc` | NV12 from swscale (CPU) | NVIDIA: its Linux driver has no VA-API encode. Also the encoder that works inside WSL2 on REMORSE |
-| `libx264` / `libopenh264` (`libx265` for HEVC) | NV12 from swscale | Nothing else opened. Marked "(software)" in the stats |
+| `libx264` / `libopenh264` (`libx265` for HEVC) | NV12 from swscale, or YUV420P for OpenH264 (it takes nothing else) | Nothing else opened. Marked "(software)" in the stats. An LGPL FFmpeg build (BtbN's) has OpenH264 and no x264 |
 
 `--convert cpu` forces swscale on the VA-API path. Frames that arrive as shared memory are converted (or uploaded) inside the PipeWire callback, because PipeWire reuses the buffer as soon as the callback returns; the encoder itself runs on its own thread behind an 8-frame queue, like Windows.
 

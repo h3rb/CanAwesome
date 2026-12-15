@@ -18,7 +18,7 @@ else()
 endif()
 
 if(WIN32 AND CANAWESOME_WITH_FFMPEG)
-    target_sources(canawesome_media PRIVATE src/win/D3D11FfmpegEncoder.cpp src/ffmpeg/Muxer.cpp src/ffmpeg/AudioTrack.cpp
+    target_sources(canawesome_media PRIVATE src/win/D3D11FfmpegEncoder.cpp src/ffmpeg/Muxer.cpp src/ffmpeg/FitScaler.cpp src/ffmpeg/AudioTrack.cpp
         src/ffmpeg/Recording.cpp src/ffmpeg/Repair.cpp src/ffmpeg/VideoDecoder.cpp src/ffmpeg/AudioReader.cpp src/ffmpeg/AnimationWriter.cpp)
     target_compile_definitions(canawesome_media PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_link_libraries(canawesome_media PRIVATE FFmpeg::avcodec FFmpeg::avformat FFmpeg::avutil FFmpeg::swresample FFmpeg::swscale d3d11 windowsapp)
@@ -29,7 +29,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CANAWESOME_WITH_FFMPEG)
     find_package(FFmpeg REQUIRED COMPONENTS swscale)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(CANAWESOME_LIBVA REQUIRED IMPORTED_TARGET libva)
-    target_sources(canawesome_media PRIVATE src/linux/LinuxFfmpegEncoder.cpp src/ffmpeg/Muxer.cpp src/ffmpeg/AudioTrack.cpp
+    target_sources(canawesome_media PRIVATE src/linux/LinuxFfmpegEncoder.cpp src/ffmpeg/Muxer.cpp src/ffmpeg/FitScaler.cpp src/ffmpeg/AudioTrack.cpp
         src/ffmpeg/Recording.cpp src/ffmpeg/Repair.cpp src/ffmpeg/VideoDecoder.cpp src/ffmpeg/AudioReader.cpp src/ffmpeg/AnimationWriter.cpp)
     target_link_libraries(canawesome_media PRIVATE FFmpeg::avcodec FFmpeg::avformat FFmpeg::avutil FFmpeg::swresample
         FFmpeg::swscale PkgConfig::CANAWESOME_LIBVA)

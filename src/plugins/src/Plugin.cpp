@@ -248,6 +248,21 @@ std::unique_ptr<Plugin> Plugin::loadFolder(const std::filesystem::path& folder, 
     return fromSource(readFile(folder / "manifest.json"), readFile(folder / "main.js"), limits);
 }
 
+// QuickJS limits the native (C) stack its interpreter uses. AddressSanitizer pads every stack frame with
+// redzones, so the same script needs several times the stack under it; scale the limit so sanitizer builds
+// run the plugins that release builds run.
+#if defined(__SANITIZE_ADDRESS__)
+constexpr std::size_t kSanitizerStackScale = 4;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+constexpr std::size_t kSanitizerStackScale = 4;
+#else
+constexpr std::size_t kSanitizerStackScale = 1;
+#endif
+#else
+constexpr std::size_t kSanitizerStackScale = 1;
+#endif
+
 std::unique_ptr<Plugin> Plugin::fromSource(const std::string& manifestJson, const std::string& script,
                                            const PluginLimits& limits)
 {
@@ -257,7 +272,7 @@ std::unique_ptr<Plugin> Plugin::fromSource(const std::string& manifestJson, cons
     d.rt = JS_NewRuntime();
     if (d.rt == nullptr) throw std::runtime_error("cannot create a JavaScript runtime");
     JS_SetMemoryLimit(d.rt, limits.memoryBytes);
-    JS_SetMaxStackSize(d.rt, limits.stackBytes);
+    JS_SetMaxStackSize(d.rt, limits.stackBytes * kSanitizerStackScale);
     JS_SetInterruptHandler(d.rt, &Impl::onInterrupt, &d);
     // The standard language only. No quickjs-libc (std, os), no module loader, no host objects.
     d.ctx = JS_NewContext(d.rt);

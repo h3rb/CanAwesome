@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Entergalactic LC
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Export: the preview's compositor on a headless GPU device, straight into the hardware encoder.
+// Export: the preview's compositor on a headless GPU device, straight into the hardware encoder (or, without
+// one, read back for the software encoder).
 #include "canawesome/render/Exporter.hpp"
 
 #include "canawesome/media/AudioMixer.hpp"
@@ -402,7 +403,7 @@ ExportResult exportTimeline(const std::vector<ExportClip>& clips, const ExportOp
     // Lower tracks first, so higher tracks draw on top, as in the preview.
     std::stable_sort(videoClips.begin(), videoClips.end(), [&](std::size_t a, std::size_t b) { return clips[a].track < clips[b].track; });
 
-    // A video goes to the hardware encoder; a GIF or a picture is read back from the GPU and written here.
+    // A video goes to the video encoder (hardware, or the software fallback); a GIF or a picture is read back from the GPU and written here.
     std::unique_ptr<media::Recording> recording;
     std::unique_ptr<media::AnimationWriter> gifWriter;
     const auto animationFormat = webp ? media::AnimationWriter::Format::WebP

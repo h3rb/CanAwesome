@@ -122,13 +122,13 @@ struct ExportResult {
     std::int64_t frames = 0;
     double durationS = 0;          // of the exported video
     double elapsedS = 0;           // wall time it took
-    std::string encoder;           // e.g. h264_nvenc
+    std::string encoder;           // e.g. h264_nvenc, or "h264_mf (software)" without a hardware encoder
     std::string backend;           // the graphics API that composited, e.g. D3D11
     bool cancelled = false;
 };
 
 // Renders the timeline through the preview's compositor (render::Compositor) on a headless GPU device and
-// encodes it with the hardware encoder, plus one audio track mixing every clip's sound. Runs on the calling
+// encodes it with the hardware encoder (or the software fallback), plus one audio track mixing every clip's sound. Runs on the calling
 // thread and needs no window, so it works in a worker thread or a command-line run. `progress` is called
 // after each frame. Setting `cancel` stops at the next frame and keeps what was written. Throws
 // std::runtime_error when the export cannot start or fails.
