@@ -206,12 +206,12 @@ ApplicationWindow {
         return p.endsWith(".canawesome") || p.endsWith(".awesomecam") || p.endsWith(".camawesome")
     }
     // canawesome project.canawesome opens the project; canawesome a.mkv b.mkv makes a timeline from the files.
-    // The window's size on each tab. Record and Preview each keep the size the window last had there, and
-    // going to a tab gives the window that size back. Preview's is kept in the project as well, and both can
+    // The window's size on each tab. Record and Editor each keep the size the window last had there, and
+    // going to a tab gives the window that size back. Editor's is kept in the project as well, and both can
     // be kept from one run to the next (Preferences). Record without a size of its own fits its content.
     property var tabSizes: [Qt.size(0, 0), Qt.size(0, 0)]
     property int sizedTab: tabs.currentIndex
-    property size startSize: Qt.size(0, 0) // before the Record tab fitted it: Preview's size when it has none
+    property size startSize: Qt.size(0, 0) // before the Record tab fitted it: Editor's size when it has none
     property bool placed: false // the start-up size and fold are done
     function sizeFor(tab) {
         if (tab === 1) {
@@ -258,7 +258,7 @@ ApplicationWindow {
     onWidthChanged: if (placed) tabSizeTimer.restart()
     onHeightChanged: if (placed) tabSizeTimer.restart()
     Timer { id: tabSizeTimer; interval: 300; onTriggered: window.rememberTabSize(window.sizedTab) }
-    // A project opened (or a new one): its own Preview size, when Preview is showing.
+    // A project opened (or a new one): its own Editor size, when Editor is showing.
     property string sizedProject: ""
     Connections {
         target: project
@@ -1411,7 +1411,7 @@ ApplicationWindow {
                 currentIndex: window.initialFiles.length > 0 ? 1 : 0
                 onCurrentIndexChanged: window.switchTabSize(currentIndex)
                 TabButton { text: qsTr("Record"); icon.source: Ui.icon("record"); icon.color: enabled ? Ui.recordColor : Ui.iconDisabledColor; ToolTip.visible: hovered; ToolTip.text: qsTr("Record the screen, microphones, computer sound and webcam") }
-                TabButton { text: qsTr("Preview"); icon.source: Ui.icon("preview"); icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor; ToolTip.visible: hovered; ToolTip.text: qsTr("Edit on the timeline, see the result and export it") }
+                TabButton { text: qsTr("Editor"); icon.source: Ui.icon("preview"); icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor; ToolTip.visible: hovered; ToolTip.text: qsTr("Edit on the timeline, see the result and export it") }
             }
             ToolButton {
                 icon.source: Ui.icon("shortcuts")
@@ -1481,14 +1481,14 @@ ApplicationWindow {
                         Label { text: qsTr("Window size"); font.bold: true; Layout.topMargin: 8 }
                         CheckBox {
                             objectName: "rememberEditorSize"
-                            text: qsTr("Remember Preview/Editor Size")
+                            text: qsTr("Remember Editor Size")
                             checked: Ui.settings.rememberEditorSize
                             onToggled: {
                                 Ui.settings.rememberEditorSize = checked
                                 if (checked && tabs.currentIndex === 1) window.rememberTabSize(1)
                             }
                             ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Open the Preview tab at the size you last gave it, in any project. A project saved with a size of its own opens at that size")
+                            ToolTip.text: qsTr("Open the Editor tab at the size you last gave it, in any project. A project saved with a size of its own opens at that size")
                         }
                         CheckBox {
                             objectName: "rememberRecordSize"
@@ -1627,7 +1627,7 @@ ApplicationWindow {
             onFoldedHeightChanged: if (window.folded) Qt.callLater(window.fitFolded)
             project: project
             cursorSeconds: preview.position
-            onOpenInPreview: path => {
+            onOpenInEditor: path => {
                 if (collapsed) collapsed = false
                 if (!project.hasMedia(path)) project.appendFile(path)
                 tabs.currentIndex = 1

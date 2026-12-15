@@ -1617,7 +1617,7 @@ TEST_CASE("the teleprompter's settings are saved with the project and undo leave
     CHECK(back.teleprompter == p.teleprompter);
 }
 
-TEST_CASE("the Preview tab's window size is saved with the project and undo leaves it", "[core][timeline]")
+TEST_CASE("the Editor tab's window size is saved with the project and undo leaves it", "[core][timeline]")
 {
     Project p;
     CommandBus bus;

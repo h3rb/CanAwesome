@@ -29,7 +29,7 @@ core::mcp::Reply callApp(const Endpoint& endpoint, const Json& request)
         if (!c.refused().empty()) return {std::nullopt, "CanAwesome refused the connection: " + c.refused()};
         return {std::nullopt, endpoint.host.empty()
                                   ? "CanAwesome is not running with agents allowed. Start it with --agent, or switch \"Agents\" on "
-                                    "in the Preview toolbar, then try again."
+                                    "in the Editor toolbar, then try again."
                                   : "Nothing answered on " + endpoint.describe() +
                                         ". Switch on the network socket in CanAwesome's Preferences > Agents > Network Security."};
     }

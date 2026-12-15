@@ -18,7 +18,7 @@ clips ─▶ VideoDecoder per clip ─▶ Compositor (QRhi, headless D3D11) ─�
 
 ## Running it
 
-- App: **Export…** in the Preview toolbar opens the export settings (shape, frame rate, motion blur, captions; kept between runs), then the file dialog. A progress bar and **Cancel export** show while it runs.
+- App: **Export…** in the Editor toolbar opens the export settings (shape, frame rate, motion blur, captions; kept between runs), then the file dialog. A progress bar and **Cancel export** show while it runs.
 - Headless: `canawesome --export out.mp4 [--export-size 1280x720] [--export-fps 30] [--export-max-mb 10] project.canawesome` (or video files, one per track). It prints progress and a summary, then exits with 0, 1 for a failed export, or 2 for bad input.
 - Commands: `export.start {path, width, height, fps, codec, audio, from, to, captions, framing, focusX, focusY}`, `export.status`, `export.cancel` (see [commands](commands.md)). For example, `canawesome-cli call export.start '{"path":"C:/tmp/out.mp4"}'`.
 

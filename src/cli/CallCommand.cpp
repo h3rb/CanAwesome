@@ -25,7 +25,7 @@ void usage()
                  "       canawesome-cli call --list\n"
                  "\n"
                  "Sends one JSON-RPC request to a running CanAwesome (start it with --agent, or switch\n"
-                 "\"Agents\" on in the Preview toolbar) and prints the result as JSON.\n"
+                 "\"Agents\" on in the Editor toolbar) and prints the result as JSON.\n"
                  "  METHOD   a command name (clip.split, record.start, look.frame, ...), undo, redo, history.list,\n"
                  "           history.jump, history.commit or commands.list\n"
                  "  PARAMS   a JSON object, e.g. '{\"clip\":\"c3\",\"at\":2.5}' (default {})\n"
@@ -153,7 +153,7 @@ int runCallCommand(int argc, char** argv)
             std::cerr << "CanAwesome refused the connection: " << c.refused() << '\n';
         } else if (endpoint.host.empty()) {
             std::cerr << "no CanAwesome is listening on " << endpoint.socket
-                      << " (start it with --agent, or switch \"Agents\" on in the Preview toolbar)\n";
+                      << " (start it with --agent, or switch \"Agents\" on in the Editor toolbar)\n";
         } else {
             std::cerr << "nothing answered on " << endpoint.describe()
                       << " (switch on the network socket in Preferences > Agents > Network Security)\n";

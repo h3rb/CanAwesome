@@ -346,7 +346,7 @@ Window {
                     iconTint: "#ef4444"
                     text: qsTr("Stop and edit")
                     enabled: deck.recorder.recording && !deck.recorder.saving
-                    tip: qsTr("Stop recording and open it on the Preview tab to edit")
+                    tip: qsTr("Stop recording and open it on the Editor tab to edit")
                     onClicked: deck.stopAndEditRequested()
                 }
 

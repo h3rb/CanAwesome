@@ -11,10 +11,10 @@ import CanAwesome
 
 Pane {
     id: page
-    signal openInPreview(string path)
+    signal openInEditor(string path)
     // Where finished recordings go, and whose command bus gets record.start / record.stop.
     property ProjectController project: null
-    // The playhead on the Preview tab, in seconds: where "Insert at the cursor frame" puts a recording.
+    // The playhead on the Editor tab, in seconds: where "Insert at the cursor frame" puts a recording.
     property real cursorSeconds: 0
     // Only the Record strip shows, and the window shrinks to it (the toggle at the strip's top right).
     property bool collapsed: false
@@ -29,7 +29,7 @@ Pane {
         replayDelay: replayDelayBox.value
         onRecordingFinished: path => {
             // Stop in instant replay with no replay saved kept the last stretch: it goes on the timeline (even
-            // when Save Replay will says Collected Media) and opens on the Preview tab, as a recording would.
+            // when Save Replay will says Collected Media) and opens on the Editor tab, as a recording would.
             // A replay saved while recording goes on is placed as Save Replay will says, and the tab stays.
             const keptOnStop = rec.lastReplayTrigger === "stop" && path === rec.lastFile
             const where = keptOnStop && whenStoppedBox.currentValue === "media" ? "end" : whenStoppedBox.currentValue
@@ -38,11 +38,11 @@ Pane {
             if (keptOnStop) {
                 page.editAfterStop = false
                 page.showWindow()
-                page.openInPreview(path)
+                page.openInEditor(path)
             } else if (page.editAfterStop && !rec.replay) {
                 page.editAfterStop = false
                 page.showWindow()
-                page.openInPreview(path)
+                page.openInEditor(path)
             }
         }
         onRecordingChanged: if (!recording && !saving) Qt.callLater(() => { page.editAfterStop = false })
@@ -248,7 +248,7 @@ Pane {
     // Brings the window back once the file is closed, if it was minimized or reduced to the deck for it.
     property bool minimizedForRecording: false
     property bool deckShown: false
-    // Stop and edit was pressed: the finished recording opens on the Preview tab.
+    // Stop and edit was pressed: the finished recording opens on the Editor tab.
     property bool editAfterStop: false
     Connections {
         target: rec
@@ -503,7 +503,7 @@ Pane {
     // The window's size folded down to the strip: its buttons on one line, nothing around it.
     // (Named one by one: a loop over the Flow's children compiles to C++ that GCC's -Wconversion refuses.)
     readonly property real foldedWidth: stripControls.implicitWidth + stripFlow.spacing + stripSourcesColumn.implicitWidth
-                                        + (openInPreviewButton.visible ? stripFlow.spacing + openInPreviewButton.implicitWidth : 0) + 12 + 44
+                                        + (openInEditorButton.visible ? stripFlow.spacing + openInEditorButton.implicitWidth : 0) + 12 + 44
     readonly property real foldedHeight: strip.implicitHeight
     function fitWindow() {
         const w = page.Window.window
@@ -1347,11 +1347,11 @@ Pane {
                     icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
                     display: AbstractButton.TextBesideIcon
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Open the last recording on the Preview tab to edit it")
-                    id: openInPreviewButton
-                    text: qsTr("Open in preview")
+                    ToolTip.text: qsTr("Open the last recording on the Editor tab to edit it")
+                    id: openInEditorButton
+                    text: qsTr("Open in editor")
                     visible: !rec.recording && rec.lastFile !== ""
-                    onClicked: page.openInPreview(rec.lastFile)
+                    onClicked: page.openInEditor(rec.lastFile)
                 }
             }
         }
