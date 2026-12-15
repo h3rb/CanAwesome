@@ -2656,7 +2656,8 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     std::vector<std::size_t> members;
                     if (a.contains("tracks")) {
                         for (const auto& id : a["tracks"]) {
-                            const Track& t = trackById(p, id.get<std::string>());
+                            const std::string trackId = id.get<std::string>();
+                            const Track& t = trackById(p, trackId);
                             if (!groupTrackKind(t.kind))
                                 refuse("a group holds video, sound and callout tracks: " + t.id + " is a " + t.kind + " track");
                             members.push_back(static_cast<std::size_t>(&t - p.tracks.data()));
