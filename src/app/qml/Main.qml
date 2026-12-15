@@ -4540,6 +4540,7 @@ ApplicationWindow {
                 project: project
                 dragger: paletteDrag
                 onEditAudio: path => audioEditorWindow.openFile(path)
+                onOpenSoundEditor: audioEditorWindow.raiseEditor()
             }
         }
     }

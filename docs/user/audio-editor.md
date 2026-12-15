@@ -1,6 +1,6 @@
 # Audio editor
 
-The audio editor records and edits one sound at a time on a waveform, in a window of its own. Open it with **Audio editor** at the top of the main window, or right-click a sound or video in the Media palette and choose **Edit in the audio editor**. The original file is never changed: what you save is a new file.
+The audio editor records and edits one sound at a time on a waveform, in a window of its own. Open it with **Audio editor** at the top of the main window or **Open Sound Editor…** under **Add files…** in the Media palette, or right-click a sound or video in the Media palette and choose **Edit in the audio editor**. The original file is never changed: what you save is a new file.
 
 ## Record
 

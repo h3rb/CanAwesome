@@ -54,7 +54,11 @@ void startAudioTest(QQuickWindow* window, const QString& folder)
     auto frames0 = std::make_shared<double>(0);
 
     steps->push_back([=] {
-        QMetaObject::invokeMethod(audioWindow, "raiseEditor");
+        // Open it the way a person does from the media palette.
+        QObject* openButton = window->findChild<QObject*>(QStringLiteral("openSoundEditor"));
+        if (openButton != nullptr) QMetaObject::invokeMethod(openButton, "clicked");
+        check(QStringLiteral("Open Sound Editor in the media palette opens the audio editor"),
+              openButton != nullptr && audioWindow->isVisible());
         editor->newSound(48000, 2);
         check(QStringLiteral("the audio editor opens on a new, empty sound"), audioWindow->isVisible() && editor->frames() == 0);
     });

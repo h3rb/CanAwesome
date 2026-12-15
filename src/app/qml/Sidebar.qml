@@ -28,6 +28,8 @@ Rectangle {
     property alias collapsed: state.collapsed
     // A sound or video file to open in the audio editor.
     signal editAudio(string path)
+    // Open the audio editor window empty, to record or open a sound.
+    signal openSoundEditor()
     property alias tab: state.tab
     implicitWidth: collapsed ? 48 : 300
     color: "#18181b"
@@ -280,6 +282,20 @@ Rectangle {
                         onClicked: stageDialog.open()
                         ToolTip.visible: hovered
                         ToolTip.text: qsTr("Bring files into the media without putting them on the timeline: video, pictures, music and sound, .srt captions, fonts (.ttf, .otf) and 3D models (.obj, .stl). Or drop them here")
+                    }
+                    Button {
+                        objectName: "openSoundEditor"
+                        Layout.fillWidth: !bar.collapsed
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.leftMargin: bar.collapsed ? 0 : 6
+                        Layout.rightMargin: bar.collapsed ? 0 : 6
+                        icon.source: Ui.icon("waveform")
+                        icon.color: Ui.iconColor
+                        display: bar.collapsed ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+                        text: qsTr("Open Sound Editor…")
+                        onClicked: bar.openSoundEditor()
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Record or edit a sound on a waveform in its own window. It saves back to this media palette. To edit a sound already here, right-click it")
                     }
                     Label {
                         visible: bar.project.mediaFiles.length === 0 && !bar.collapsed
