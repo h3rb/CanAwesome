@@ -14,6 +14,7 @@
 #include "Teleprompter.hpp"
 #include "MarksTest.hpp"
 #include "NativeSplash.hpp"
+#include "LinksTest.hpp"
 #include "SidebarTest.hpp"
 #include "StripTest.hpp"
 #include "WindowPlacement.hpp"
@@ -153,6 +154,12 @@ int main(int argc, char* argv[])
                                          QStringLiteral("Turn on the agent socket for this run (JSON-RPC on the local socket "
                                                         "canawesome-agent; see canawesome-cli call)."));
     parser.addOption(agentOption);
+    const QCommandLineOption agentPortOption(QStringLiteral("agent-port"),
+                                             QStringLiteral("Turn on the agent socket and its network socket on <port> for this run "
+                                                            "(MCP at http://127.0.0.1:<port>/mcp, this computer only unless Preferences "
+                                                            "allow other addresses)."),
+                                             QStringLiteral("port"));
+    parser.addOption(agentPortOption);
     const QCommandLineOption exportOption(QStringLiteral("export"),
                                           QStringLiteral("Render the timeline to <file> (.mp4 or .mkv, .gif, or .png for one frame) without opening a window, "
                                                          "then exit. The timeline is the project (.canawesome) or the video "
@@ -181,6 +188,12 @@ int main(int argc, char* argv[])
                                                               "the picture, print each step, save pictures of the window in <folder> and exit."),
                                                QStringLiteral("folder"));
     parser.addOption(sidebarTestOption);
+    const QCommandLineOption linksTestOption(QStringLiteral("links-test"),
+                                             QStringLiteral("Smoke test: a recording linked to its speakers track; scroll, zoom, drag and "
+                                                            "drop round it and check every clip stays where it is, then the link graphic, "
+                                                            "pins and canvas fitting. Saves pictures of the window in <folder> and exits."),
+                                             QStringLiteral("folder"));
+    parser.addOption(linksTestOption);
     const QCommandLineOption journalCrashOption(QStringLiteral("journal-crash"),
                                                 QStringLiteral("Smoke test: split and move clips, write the project to <file>, then "
                                                                "exit at once as a crash would (no clean-up). Run --journal-recover next."),
@@ -219,11 +232,11 @@ int main(int argc, char* argv[])
         o.height = wh.value(1).toInt();
         o.fps = parser.value(exportFpsOption).toInt();
         o.pluginsDir = canawesome::app::ExportController::pluginsDir().toStdString();
-        o.zooms = canawesome::core::zoomRegions(project.project());
-        o.trackKinds = canawesome::core::trackKinds(project.project());
-        o.look = canawesome::core::lookOf(project.project().look);
-        o.markers = project.project().markers;
-        const auto clips = canawesome::app::ExportController::clipsOf(project.project());
+        o.zooms = canawesome::core::zoomRegions(project.rendered());
+        o.trackKinds = canawesome::core::trackKinds(project.rendered());
+        o.look = canawesome::core::lookOf(project.rendered().look);
+        o.markers = project.rendered().markers;
+        const auto clips = canawesome::app::ExportController::clipsOf(project.rendered());
         if (parser.isSet(exportMaxOption)) {
             std::int64_t end = 0;
             for (const auto& c : clips) end = (std::max)(end, c.startNs + c.durationNs);
@@ -259,6 +272,7 @@ int main(int argc, char* argv[])
     QStringList modes = parser.optionNames();
     modes.removeAll(QStringLiteral("hw"));
     modes.removeAll(QStringLiteral("agent"));
+    modes.removeAll(QStringLiteral("agent-port"));
     const bool rememberWindow = modes.isEmpty();
 
 #ifdef _WIN32
@@ -316,7 +330,8 @@ int main(int argc, char* argv[])
     QVariantMap initial{
         {QStringLiteral("initialFiles"), parser.positionalArguments()},
         {QStringLiteral("hardware"), parser.value(hwOption)},
-        {QStringLiteral("agentSocket"), parser.isSet(agentOption)},
+        {QStringLiteral("agentSocket"), parser.isSet(agentOption) || parser.isSet(agentPortOption)},
+        {QStringLiteral("agentPort"), parser.value(agentPortOption).toInt()},
         {QStringLiteral("width"), size.value(0).toInt() > 0 ? size.value(0).toInt() : (std::min)(1280, room.width() - 16)},
         {QStringLiteral("height"), size.value(1).toInt() > 0 ? size.value(1).toInt() : (std::min)(800, room.height() - frame)},
     };
@@ -368,10 +383,17 @@ int main(int argc, char* argv[])
                         ? nullptr
                         : engine.rootObjects().constFirst()->findChild<canawesome::app::PreviewItem*>(QStringLiteral("preview"));
     if (preview != nullptr) preview->setCallouts(parser.value(calloutsOption).toInt());
-    if (parser.isSet(agentOption) && !engine.rootObjects().isEmpty()) {
+    if ((parser.isSet(agentOption) || parser.isSet(agentPortOption)) && !engine.rootObjects().isEmpty()) {
         // Say where the socket is (or why it is not), for scripts that start the app and then connect.
         if (auto* agent = engine.rootObjects().constFirst()->findChild<canawesome::app::AgentServer*>(QStringLiteral("agent"))) {
-            const auto report = [agent] { std::fprintf(stderr, "agent: %s\n", agent->status().toUtf8().constData()); };
+            // Only when it changes: the status signal also fires for every client that comes and goes.
+            const auto report = [agent, last = std::make_shared<QString>()] {
+                const QString now = agent->status() + (agent->network() ? QStringLiteral("\n") + agent->networkStatus() : QString());
+                if (now == *last) return;
+                *last = now;
+                std::fprintf(stderr, "agent: %s\n", agent->status().toUtf8().constData());
+                if (agent->network()) std::fprintf(stderr, "agent network: %s\n", agent->networkStatus().toUtf8().constData());
+            };
             report();
             QObject::connect(agent, &canawesome::app::AgentServer::statusChanged, agent, report);
         }
@@ -446,6 +468,11 @@ int main(int argc, char* argv[])
         auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
         if (window == nullptr) return 1;
         canawesome::app::startSidebarTest(window, parser.value(sidebarTestOption));
+    }
+    if (parser.isSet(linksTestOption) && !engine.rootObjects().isEmpty()) {
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+        if (window == nullptr) return 1;
+        canawesome::app::startLinksTest(window, parser.value(linksTestOption));
     }
     if (parser.isSet(editTestOption) && !engine.rootObjects().isEmpty()) {
         auto* project = engine.rootObjects().constFirst()->findChild<canawesome::app::ProjectController*>(QStringLiteral("project"));

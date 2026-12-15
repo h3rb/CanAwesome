@@ -14,6 +14,8 @@ ApplicationWindow {
     property string hardware: "software"
     // --agent turns the agent socket on for this run, whatever the saved setting says.
     property bool agentSocket: false
+    // --agent-port N also turns on the network socket on that port for this run.
+    property int agentPort: 0
 
     visible: true
     color: "#121214"
@@ -52,6 +54,13 @@ ApplicationWindow {
         id: agentSettings
         category: "agent"
         property bool enabled: false
+        // Preferences > Agents > Network Security.
+        property bool network: false
+        property int port: 47800
+        property bool allowLocal: true
+        property string allowed: ""
+        property string token: ""
+        property bool tokenLocal: false
     }
     // Lines drawn over the preview only (never exported): thirds, safe areas, and what a vertical or square
     // cropped export keeps.
@@ -63,12 +72,20 @@ ApplicationWindow {
         property bool vertical: false
         property bool square: false
     }
-    // JSON-RPC for agents and canawesome-cli call: off unless switched on (toolbar) or --agent.
+    // JSON-RPC and MCP for agents and canawesome-cli: off unless switched on (toolbar, Preferences) or --agent.
     AgentServer {
         id: agent
         objectName: "agent"
         project: project
         enabled: window.agentSocket || agentSettings.enabled
+        network: window.agentPort > 0 || agentSettings.network
+        port: window.agentPort > 0 ? window.agentPort : agentSettings.port
+        allowLocal: agentSettings.allowLocal
+        allowed: agentSettings.allowed
+        token: agentSettings.token
+        tokenLocal: agentSettings.tokenLocal
+        // A token made when the network socket first starts is kept for next time.
+        onTokenChanged: if (token !== agentSettings.token) agentSettings.token = token
     }
     // Renders the timeline to a video file in the background (also export.start on the bus).
     ExportController {
@@ -151,6 +168,25 @@ ApplicationWindow {
         case "timeline.zoom-in": timeline.zoomIn(); break
         case "timeline.zoom-out": timeline.zoomOut(); break
         case "timeline.fit": timeline.zoomToFit(); break
+        case "timeline.taller": timeline.taller(); break
+        case "timeline.shorter": timeline.shorter(); break
+        case "timeline.reset-height": timeline.resetHeight(); break
+        case "timeline.group":
+            // The marked part on every track, else the selected clip with the clips linked to it.
+            if (window.rangeIn >= 0 && window.rangeOut > window.rangeIn) timeline.groupRange(window.rangeIn, window.rangeOut)
+            else if (timeline.selectedClip !== "") timeline.groupClip(timeline.selectedClip)
+            break
+        case "timeline.ungroup": {
+            const found = timeline.findClip(timeline.selectedClip)
+            if (found !== null && found.clip.plugin === "group") timeline.ungroupClip(found.clip.id)
+            break
+        }
+        case "timeline.open-group": {
+            const found = timeline.findClip(timeline.selectedClip)
+            if (found !== null && found.clip.plugin === "group") timeline.openGroupClip(found.clip.id)
+            else if (project.openGroups.length > 0) timeline.closeGroup(false)
+            break
+        }
         case "view.zoom-in": preview.zoomAt(1.25, preview.width / 2, preview.height / 2); break
         case "view.zoom-out": preview.zoomAt(1 / 1.25, preview.width / 2, preview.height / 2); break
         case "view.fit": preview.fitView(); break
@@ -1473,6 +1509,11 @@ ApplicationWindow {
                             ToolTip.visible: hovered
                             ToolTip.text: qsTr("Choose the key for anything CanAwesome does, and see which keys are taken")
                         }
+                        AgentPreferences {
+                            server: agent
+                            settings: agentSettings
+                            agentSocketForced: window.agentSocket
+                        }
                     }
                 }
             }
@@ -2274,8 +2315,11 @@ ApplicationWindow {
                         enabled: !window.agentSocket
                         onToggled: agentSettings.enabled = checked
                         ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Let local programs and AI agents edit this project through the command bus " +
-                                           "(canawesome-cli call). Only your user account can connect.\n%1").arg(agent.status)
+                        ToolTip.text: qsTr("Let local programs and AI agents edit, see and hear this project through the command bus " +
+                                           "(canawesome-cli call, canawesome-cli mcp). Only your user account can connect; the network " +
+                                           "socket is in Preferences > Agents > Network Security.\n%1%2")
+                                      .arg(agent.status)
+                                      .arg(agent.network ? "\n" + qsTr("Network: %1").arg(agent.networkStatus) : "")
                     }
                 }
             }
@@ -2536,6 +2580,8 @@ ApplicationWindow {
                         return null
                     }
                     readonly property bool editing: pic !== null && window.selectedVideo !== null && motionRow.inside
+                    // Pinned on the canvas: it cannot be moved or sized here (it can still be turned).
+                    readonly property bool pinned: window.selectedVideo !== null && window.selectedVideo.canvasPinned === true
                     // The geometry being dragged to ({cx, cy, w, h, rot, warp}), drawn until the command lands.
                     property var pending: null
                     readonly property var geom: pending !== null ? pending
@@ -2639,6 +2685,106 @@ ApplicationWindow {
                         Qt.callLater(() => project.run("clip.set-crop", crop))
                     }
 
+                    // Fit, Stretch or Original size: the selected picture's motion for each ({x, y, scale, sx, sy,
+                    // rotation, corners}), from where its track puts it (pic: c0, c1, w1, h1) and the project's frame.
+                    function placement(how) {
+                        const q = pic
+                        if (q === null || !(q.w1 > 0) || !(q.h1 > 0)) return null
+                        const f = project.canvas.frame
+                        const fcx = f.x + f.width / 2, fcy = f.y + f.height / 2
+                        let scale = 1, sx = 1, sy = 1, cx = fcx, cy = fcy
+                        if (how === "fit") {
+                            const aspect = q.w1 / q.h1
+                            const w = aspect >= f.width / f.height ? f.width : f.height * aspect
+                            scale = w / q.w1
+                        } else if (how === "stretch") {
+                            sx = f.width / q.w1
+                            sy = f.height / q.h1
+                        } else {
+                            // Its own pixels: one of its pixels to one pixel of the exported frame, where it is now.
+                            if (!(q.nw > 0)) return null
+                            const kept = 1 - (q.crop[0] || 0) - (q.crop[2] || 0)
+                            scale = q.nw * kept * (f.width / project.canvas.width) / q.w1
+                            cx = q.cx
+                            cy = q.cy
+                        }
+                        const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
+                        const values = { scale: clamp(scale, 0.05, 10), sx: clamp(sx, 0.05, 20), sy: clamp(sy, 0.05, 20) }
+                        values.x = Math.round(clamp(cx - q.c0x - (q.c1x - q.c0x) * values.scale * values.sx, -3840, 3840))
+                        values.y = Math.round(clamp(cy - q.c0y - (q.c1y - q.c0y) * values.scale * values.sy, -2160, 2160))
+                        if (how !== "original") {
+                            values.rotation = 0
+                            values.corners = [0, 0, 0, 0, 0, 0, 0, 0]
+                        }
+                        return values
+                    }
+                    function place(how) {
+                        const v = placement(how)
+                        if (v !== null) window.setKeyframe(v)
+                    }
+
+                    // Right-click on the canvas: what is under the pointer is selected, and its menu opens.
+                    TapHandler {
+                        objectName: "canvasMenuTap"
+                        acceptedButtons: Qt.RightButton
+                        onTapped: (point) => {
+                            const id = transformEditor.overlayAt(point.position) || transformEditor.pictureAt(point.position)
+                            if (id === "") return
+                            timeline.selectedClip = id
+                            canvasMenu.openFor(id)
+                        }
+                    }
+                    Menu {
+                        id: canvasMenu
+                        objectName: "canvasMenu"
+                        property string clipId: ""
+                        // The clip as project.tracks lists it (its pins), and whether it is a picture (video).
+                        property var target: null
+                        readonly property bool picture: window.selectedVideo !== null && window.selectedVideo.id === clipId
+                        readonly property bool held: target !== null && target.canvasPinned === true
+                        function openFor(id) {
+                            clipId = id
+                            target = null
+                            for (const t of project.tracks)
+                                for (const c of t.clips)
+                                    if (c.id === id) target = c
+                            popup()
+                        }
+                        MenuItem {
+                            objectName: "fitToViewport"
+                            text: qsTr("Fit to Viewport")
+                            visible: canvasMenu.picture
+                            height: visible ? implicitHeight : 0
+                            enabled: !canvasMenu.held
+                            onTriggered: Qt.callLater(() => transformEditor.place("fit"))
+                        }
+                        MenuItem {
+                            objectName: "stretchToViewport"
+                            text: qsTr("Stretch to Viewport")
+                            visible: canvasMenu.picture
+                            height: visible ? implicitHeight : 0
+                            enabled: !canvasMenu.held
+                            onTriggered: Qt.callLater(() => transformEditor.place("stretch"))
+                        }
+                        MenuItem {
+                            objectName: "originalSize"
+                            text: qsTr("Return to Original Size")
+                            visible: canvasMenu.picture
+                            height: visible ? implicitHeight : 0
+                            enabled: !canvasMenu.held && transformEditor.pic !== null && transformEditor.pic.nw > 0
+                            onTriggered: Qt.callLater(() => transformEditor.place("original"))
+                        }
+                        MenuSeparator { visible: canvasMenu.picture }
+                        MenuItem {
+                            objectName: "canvasPin"
+                            text: canvasMenu.held ? qsTr("Unpin from the canvas") : qsTr("Pin on the canvas")
+                            onTriggered: {
+                                const id = canvasMenu.clipId, pin = !canvasMenu.held
+                                Qt.callLater(() => project.run("clip.pin", { clip: id, canvas: pin }))
+                            }
+                        }
+                    }
+
                     // A click picks what is under it: a callout or annotation first, then the top picture.
                     TapHandler {
                         objectName: "canvasPick"
@@ -2705,6 +2851,7 @@ ApplicationWindow {
                             id: bodyDrag
                             objectName: "pictureDrag"
                             target: null
+                            enabled: !transformEditor.pinned
                             onActiveChanged: {
                                 if (active) {
                                     body.cropping = (centroid.modifiers & Qt.AltModifier) !== 0
@@ -2731,12 +2878,12 @@ ApplicationWindow {
                             }
                             onCentroidChanged: if (active) follow(transformEditor.mapFromItem(null, centroid.scenePosition))
                         }
-                        HoverHandler { cursorShape: bodyDrag.active ? (body.cropping ? Qt.CrossCursor : Qt.ClosedHandCursor) : Qt.OpenHandCursor }
+                        HoverHandler { cursorShape: transformEditor.pinned ? Qt.ArrowCursor : bodyDrag.active ? (body.cropping ? Qt.CrossCursor : Qt.ClosedHandCursor) : Qt.OpenHandCursor }
                     }
 
                     // Corner handles (0-3, clockwise from top-left) and edge handles (4-7: top, right, bottom, left).
                     Repeater {
-                        model: transformEditor.editing ? 8 : 0
+                        model: transformEditor.editing && !transformEditor.pinned ? 8 : 0
                         Rectangle {
                             id: handle
                             required property int index
@@ -4260,6 +4407,13 @@ ApplicationWindow {
                 onSeekRequested: seconds => preview.seek(seconds)
                 onClipAction: action => window.clipMenuAction(action)
                 onPasteRequested: (track, at) => window.pasteClipAt(track, at)
+                // Taller tracks scroll inside the strip rather than squeezing the preview.
+                Layout.preferredHeight: implicitHeight
+                Layout.maximumHeight: Math.max(140, window.height * 0.5)
+                Settings {
+                    category: "timeline"
+                    property alias rowScale: timeline.rowScale
+                }
             }
 
             // Transport.
@@ -4418,6 +4572,12 @@ ApplicationWindow {
     Shortcut { enabled: window.actionAllowed("timeline.zoom-in"); sequences: window.keysOf("timeline.zoom-in"); onActivated: window.runAction("timeline.zoom-in") }
     Shortcut { enabled: window.actionAllowed("timeline.zoom-out"); sequences: window.keysOf("timeline.zoom-out"); onActivated: window.runAction("timeline.zoom-out") }
     Shortcut { enabled: window.actionAllowed("timeline.fit"); sequences: window.keysOf("timeline.fit"); onActivated: window.runAction("timeline.fit") }
+    Shortcut { enabled: window.actionAllowed("timeline.taller"); sequences: window.keysOf("timeline.taller"); onActivated: window.runAction("timeline.taller") }
+    Shortcut { enabled: window.actionAllowed("timeline.shorter"); sequences: window.keysOf("timeline.shorter"); onActivated: window.runAction("timeline.shorter") }
+    Shortcut { enabled: window.actionAllowed("timeline.reset-height"); sequences: window.keysOf("timeline.reset-height"); onActivated: window.runAction("timeline.reset-height") }
+    Shortcut { enabled: window.actionAllowed("timeline.group"); sequences: window.keysOf("timeline.group"); onActivated: window.runAction("timeline.group") }
+    Shortcut { enabled: window.actionAllowed("timeline.ungroup"); sequences: window.keysOf("timeline.ungroup"); onActivated: window.runAction("timeline.ungroup") }
+    Shortcut { enabled: window.actionAllowed("timeline.open-group"); sequences: window.keysOf("timeline.open-group"); onActivated: window.runAction("timeline.open-group") }
     Shortcut { enabled: window.actionAllowed("view.zoom-in"); sequences: window.keysOf("view.zoom-in"); onActivated: window.runAction("view.zoom-in") }
     Shortcut { enabled: window.actionAllowed("view.zoom-out"); sequences: window.keysOf("view.zoom-out"); onActivated: window.runAction("view.zoom-out") }
     Shortcut { enabled: window.actionAllowed("view.fit"); sequences: window.keysOf("view.fit"); onActivated: window.runAction("view.fit") }

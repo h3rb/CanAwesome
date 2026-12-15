@@ -130,7 +130,7 @@ public:
         const QRectF frameOnScreen(origin + projectFrame.topLeft() * k, projectFrame.size() * k);
         const bool pasteboard = !frameOnScreen.contains(QRectF(QPointF(0, 0), QSizeF(px)).adjusted(1, 1, -1, -1));
         // The project's look: the picture set in on a background, with rounded corners.
-        const core::Look frameLook = item->project_ != nullptr ? core::lookOf(item->project_->project().look) : core::Look();
+        const core::Look frameLook = item->project_ != nullptr ? core::lookOf(item->project_->rendered().look) : core::Look();
         backgroundCanvas_ = QRectF(origin, canvas);
         backgroundShapes_.clear();
         plugins::appendBackgroundShapes(backgroundShapes_, frameLook);
@@ -162,7 +162,7 @@ public:
         const auto facesOf = [&](const QString& id) -> const core::Json* {
             if (item->project_ == nullptr || item->filterClips_.empty()) return nullptr;
             const std::string want = id.toStdString();
-            for (const auto& tr : item->project_->project().tracks)
+            for (const auto& tr : item->project_->rendered().tracks)
                 for (const auto& c : tr.clips)
                     if (c.id == want) return c.params.is_object() && c.params.contains("faces") ? &c.params : nullptr;
             return nullptr;
@@ -229,6 +229,8 @@ public:
                     {QStringLiteral("c1x"), c1.x()}, {QStringLiteral("c1y"), c1.y()},
                     {QStringLiteral("w1"), still.rect.width() / pictureUnit}, {QStringLiteral("h1"), still.rect.height() / pictureUnit},
                     {QStringLiteral("crop"), QVariantList{place.crop.left, place.crop.top, place.crop.right, place.crop.bottom}},
+                    // The picture's own size in pixels, for Return to Original Size.
+                    {QStringLiteral("nw"), l.frame->width}, {QStringLiteral("nh"), l.frame->height},
                 });
             }
             layers_.push_back(std::move(l));
@@ -303,7 +305,7 @@ public:
         steps_.clear();
         useEffects_ = !item->filterClips_.empty() && item->project_ != nullptr;
         if (useEffects_) {
-            steps_ = render::filterStepsAt(item->filterClips_, core::trackKinds(item->project_->project()), t);
+            steps_ = render::filterStepsAt(item->filterClips_, core::trackKinds(item->project_->rendered()), t);
             shapesTrack_ = 0;
             for (const auto& l : layers_) shapesTrack_ = std::max(shapesTrack_, l.track);
             for (const QVariant& v : item->overlays_) shapesTrack_ = std::max(shapesTrack_, v.toMap().value(QStringLiteral("track")).toInt());
@@ -442,7 +444,7 @@ private:
         for (const auto& c : item->cursorClips_) {
             if (!c.style.show || t < c.startNs || t >= c.startNs + c.durationNs) continue;
             const core::Micros rt = (c.inNs + static_cast<std::int64_t>(static_cast<double>(t - c.startNs) * c.speed)) / 1000;
-            render::Layer placed = render::placeTrack(static_cast<std::size_t>(std::max(c.track, 0)), QSizeF(core::kCanvasWidth, core::kCanvasHeight));
+            render::Layer placed = render::placeTrack(static_cast<std::size_t>(std::max(c.slot, 0)), QSizeF(core::kCanvasWidth, core::kCanvasHeight));
             if (!c.keyframes.empty()) render::applyMotion(placed, core::motionAt(c.keyframes, rt), 1.0);
             const QRectF r = render::pictureRect(placed, c.path->aspect);
             const core::CursorState cursor = core::cursorAt(*c.path, rt, c.style.smooth);
@@ -589,6 +591,7 @@ void PreviewItem::setCursors(const QVariantList& cursors)
         CursorClip c;
         c.path = it->second;
         c.track = m.value(QStringLiteral("track")).toInt();
+        c.slot = m.value(QStringLiteral("slot"), c.track).toInt();
         c.startNs = ns(m.value(QStringLiteral("start")));
         c.inNs = ns(m.value(QStringLiteral("in")));
         c.durationNs = ns(m.value(QStringLiteral("duration")));
@@ -730,7 +733,7 @@ void PreviewItem::openSources(bool reuse)
         w.path = c.value(QStringLiteral("path")).toString();
         w.place.key = c.value(QStringLiteral("id")).toString() + QLatin1Char('|') + w.path;
         w.place.clipId = c.value(QStringLiteral("id")).toString();
-        w.place.track = std::clamp(c.value(QStringLiteral("track")).toInt(), 0, 3);
+        w.place.track = std::clamp(c.value(QStringLiteral("slot"), c.value(QStringLiteral("track"))).toInt(), 0, 3);
         w.place.trackIndex = c.value(QStringLiteral("track")).toInt();
         w.place.startNs = toNsSeconds(c.value(QStringLiteral("start")));
         w.place.inNs = toNsSeconds(c.value(QStringLiteral("in")));
@@ -764,7 +767,7 @@ void PreviewItem::openSources(bool reuse)
         }
         wanted.push_back(std::move(w));
     }
-    std::stable_sort(wanted.begin(), wanted.end(), [](const Wanted& a, const Wanted& b) { return a.place.track < b.place.track; });
+    std::stable_sort(wanted.begin(), wanted.end(), [](const Wanted& a, const Wanted& b) { return a.place.trackIndex < b.place.trackIndex; });
 
     std::vector<std::unique_ptr<media::FrameSource>> old = std::move(tracks_);
     std::vector<Placement> oldPlaces = std::move(placements_);
@@ -1041,7 +1044,7 @@ void PreviewItem::setSounds(const QVariantList& sounds)
 QRectF PreviewItem::frame() const
 {
     if (project_ == nullptr) return {0, 0, core::kCanvasWidth, core::kCanvasHeight};
-    const core::Canvas::Rect f = project_->project().canvas.frame();
+    const core::Canvas::Rect f = project_->rendered().canvas.frame();
     return {f.x, f.y, f.w, f.h};
 }
 

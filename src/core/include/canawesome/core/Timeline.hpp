@@ -30,6 +30,11 @@ struct Media {
     // A recording whose speakers (system audio) stream plays from a file of its own, on a track of its own:
     // this media's clips leave that stream out. Saved only when on.
     bool speakersApart = false;
+    // Files recorded together (a recording, its speakers file, its webcams) share a link id: the media keeps
+    // them together, and dropping one on the timeline brings the others, linked as they were recorded.
+    // linkOffset: where this file starts after the take's start (negative: before). Saved only when set.
+    std::string link = {};
+    Micros linkOffset = 0;
 };
 
 // The kind a file is kept as, by its name: "captions", "font", "model", or "" (pictures and sound).
@@ -62,13 +67,18 @@ struct Clip {
     double speed = 1.0;
     // A freeze frame: shows the frame at `in` for its whole length, with no sound. Saved only when on.
     bool freeze = false;
-    // Pinned clips: the parts of one take (the screen, its speakers track, its webcams) share a link id. Moving,
-    // trimming, splitting, deleting or changing the speed of one does the same to the others still pinned, so
-    // they stay in step. An unpinned clip keeps its link (so it can be pinned again) but acts alone. Saved only
-    // when set.
-    std::string link;
-    bool unpinned = false;
-    [[nodiscard]] bool pinned() const { return !link.empty() && !unpinned; }
+    // Linked clips: the parts of one take (the screen, its speakers track, its webcams) share a link id. Moving,
+    // trimming, splitting, deleting or changing the speed of one does the same to the others still linked, so
+    // they stay in step. An unlinked clip keeps its link id (so it can be linked again) but acts alone. Saved
+    // only when set.
+    std::string link = {};
+    bool unlinked = false;
+    [[nodiscard]] bool linked() const { return !link.empty() && !unlinked; }
+    // Pinned to the timeline: its place in time is kept. Nothing moves it or trims its start, by hand or by an
+    // edit that shifts what follows (those are refused until it is unpinned). Pinned on the canvas: its place on
+    // the picture is kept (moving it there is refused). Saved only when on.
+    bool timePinned = false;
+    bool canvasPinned = false;
     [[nodiscard]] Micros end() const { return start + duration; }
     // How much media `timeline` microseconds of this clip show.
     [[nodiscard]] Micros sourceSpan(Micros timeline) const
@@ -92,11 +102,24 @@ struct Track {
     std::string name;
     bool hidden = false; // its pictures, callouts, captions or zooms are left out of the preview and the export
     bool muted = false;  // its clips' sound is left out
+    bool collapsed = false; // drawn as a thin strip on the timeline; nothing else changes
     // A filter track for the whole picture: the one filters go on when none is named. It stays over every track
     // that makes the picture (new tracks go in under it), so its filters change everything. Saved only when on.
     bool whole = false;
     std::vector<Clip> clips;
 };
+
+// A group: a part of the timeline folded into one element. It is a clip with plugin "group" on a video, audio or
+// overlay track, and it holds tracks of its own (params.tracks, in the project file's form, their times counted
+// from the group's own 0; params.name names it). Like a media clip, its `in` is where in that content its start
+// is, so a trimmed or split group shows part of what it holds. group.open lays its tracks out on the timeline to
+// work inside it, group.close folds them back in, and group.ungroup lays them out for good.
+inline constexpr const char* kGroupPlugin = "group";
+// The kinds of track a group holds, and the kinds it can sit on.
+[[nodiscard]] inline bool groupTrackKind(const std::string& kind)
+{
+    return kind == "video" || kind == "audio" || kind == "overlay";
+}
 
 // A named point in time on the timeline ("Intro", "Demo"), to jump to and to export as chapters.
 struct Marker {
@@ -148,10 +171,15 @@ struct Project {
     // The teleprompter's window and script for this project (where it sits, its display, script, speed, size,
     // mirroring), as the app keeps them. Not an edit: no undo step. Empty: the app's preferred ones.
     Json teleprompter = Json::object();
-    // What was done to the project, oldest first: [{at (ISO 8601 time), kind ("do", "undo" or "redo"), label}].
+    // What was done to the project, oldest first: [{at (ISO 8601 time), kind ("do", "undo" or "redo"), label, and
+    // agent: the name of the agent that did it, when one did}].
     // Saved with it; undo never takes entries back out (an undo is an entry of its own).
     Json history = Json::array();
     static constexpr std::size_t kMaxHistory = 5000;
+    // The groups open for editing, outermost first: [{clip (the group clip as it was, its tracks left out),
+    // track (the id of the track it was on), tracks (the ids of the tracks its content was laid out on)}].
+    // group.close folds the last one back. Saved only when one is open.
+    Json openGroups = Json::array();
 
     [[nodiscard]] Micros duration() const; // end of the last clip
     [[nodiscard]] const Media* findMedia(const std::string& id) const;
@@ -165,6 +193,17 @@ struct Project {
     static Project fromJson(const Json& j);
 };
 
+// Where a video clip's picture is placed before its motion (render::placeTrack): its track's index when it was
+// put there. Adding, moving or deleting tracks, or moving the clip to another track, keeps it (params "slot"),
+// so the pictures stay where they are on the canvas while the timeline is rearranged.
+[[nodiscard]] inline std::size_t placementSlot(const Clip& c, std::size_t trackIndex)
+{
+    if (c.params.is_object()) {
+        const auto it = c.params.find("slot");
+        if (it != c.params.end() && it->is_number_integer() && it->get<std::int64_t>() >= 0) return it->get<std::size_t>();
+    }
+    return trackIndex;
+}
 // Filters attached to a video clip (filter.attach): kept in the clip's params as "attached", each
 // {id, start (seconds from the clip's start), duration, params: a filter clip's scope, filters, fade, name}. They
 // move, trim and split with the clip and run only on its track ("layer"), from where they start for as long as
@@ -185,6 +224,16 @@ constexpr Micros kMinClip = 1000;
 // The slowest and fastest a media clip plays (clip.set-speed).
 constexpr double kMinSpeed = 0.25;
 constexpr double kMaxSpeed = 16.0;
+
+// Whether any track holds a group clip.
+[[nodiscard]] bool hasGroups(const Project& p);
+// The project as it plays: each group clip replaced by the part of its tracks it shows, laid out where it shows
+// them, in front of the track the group is on (and behind the next one). Hiding or muting that track hides or
+// mutes them. Groups in groups are laid out too. A clip id shown twice (two halves of a split group) gets a
+// suffix the second time. A project with no groups comes back as it is.
+[[nodiscard]] Project flattenGroups(const Project& p);
+// The tracks held by group clip `c` (empty for any other clip). Throws std::invalid_argument when malformed.
+[[nodiscard]] std::vector<Track> groupTracks(const Clip& c);
 
 // Registers the timeline commands on `bus`, all acting on `project` (which must outlive the bus):
 // media.add, track.add, clip.add, clip.move, clip.trim, clip.split, clip.delete, and the query project.get.

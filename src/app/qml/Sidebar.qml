@@ -154,7 +154,50 @@ Rectangle {
         fileMode: FileDialog.OpenFiles
         nameFilters: [qsTr("Media, captions, fonts and models (*.mp4 *.mkv *.mov *.webm *.avi *.mp3 *.wav *.m4a *.aac *.flac *.ogg *.png *.jpg *.jpeg *.bmp *.gif *.webp *.srt *.ttf *.otf *.obj *.stl)"),
                       qsTr("All files (*)")]
-        onAccepted: bar.project.stageUrls(selectedFiles)
+        onAccepted: bar.stage(selectedFiles)
+    }
+
+    // Files that are part of a take (a recording, its speakers file, its webcams): offer the rest of the take,
+    // linked as recorded.
+    function stage(urls) {
+        const others = bar.project.takeFilesFor(urls)
+        if (others.length === 0) {
+            bar.project.stageUrls(urls)
+            return
+        }
+        takeDialog.urls = urls
+        takeDialog.others = others
+        takeDialog.open()
+    }
+
+    Dialog {
+        id: takeDialog
+        objectName: "takeDialog"
+        property var urls: []
+        property var others: []
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(420, parent ? parent.width - 40 : 420)
+        title: qsTr("Recorded together")
+        Label {
+            width: takeDialog.availableWidth
+            wrapMode: Text.WordWrap
+            text: qsTr("These were recorded together with what you are adding:\n\n%1\n\nAdd them too, linked as they were recorded?").arg(takeDialog.others.join("\n"))
+        }
+        footer: DialogButtonBox {
+            Button {
+                objectName: "takeBoth"
+                text: qsTr("Add them, linked")
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+            Button {
+                text: qsTr("Only what I picked")
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+        }
+        onAccepted: bar.project.stageUrls(urls, true)
+        onRejected: bar.project.stageUrls(urls)
     }
 
     ColumnLayout {
@@ -214,8 +257,9 @@ Rectangle {
                     keys: ["text/uri-list"]
                     onDropped: drop => {
                         if (!drop.hasUrls) return
-                        bar.project.stageUrls(drop.urls)
+                        const urls = drop.urls
                         drop.acceptProposedAction()
+                        bar.stage(urls)
                     }
                 }
                 ColumnLayout {
@@ -251,11 +295,25 @@ Rectangle {
                         clip: true
                         spacing: 2
                         ScrollBar.vertical: ScrollBar {}
-                        // In groups (recordings and video first), each group's name over its first file.
+                        // In groups (recordings and video first), each group's name over its first file. Files recorded
+                        // together stay together, under the first of them (the recording), whatever their kind.
                         readonly property var files: {
                             const order = [qsTr("Recordings and video"), qsTr("Pictures"), qsTr("Music and sound"), qsTr("Captions"), qsTr("Fonts"), qsTr("3D models")]
-                            return bar.project.mediaFiles.map((m, i) => Object.assign({ group: bar.mediaGroup(m), place: i }, m))
-                                .sort((a, b) => (order.indexOf(a.group) - order.indexOf(b.group)) || (a.place - b.place))
+                            const all = bar.project.mediaFiles.map((m, i) => Object.assign({ group: bar.mediaGroup(m), place: i, sub: 0 }, m))
+                            const lead = {}
+                            for (const m of all) {
+                                if (!m.link) continue
+                                const l = lead[m.link]
+                                if (!l || (m.video && !l.video)) lead[m.link] = m
+                            }
+                            for (const m of all) {
+                                const l = m.link ? lead[m.link] : null
+                                if (!l || l === m) continue
+                                m.group = l.group
+                                m.sub = m.place + 1
+                                m.place = l.place
+                            }
+                            return all.sort((a, b) => (order.indexOf(a.group) - order.indexOf(b.group)) || (a.place - b.place) || (a.sub - b.sub))
                         }
                         model: files.length
                         delegate: Item {
@@ -263,6 +321,9 @@ Rectangle {
                             required property int index
                             readonly property var m: mediaList.files[index] || ({ id: "", name: "", path: "", kind: "", video: false, duration: 0, uses: 0, missing: false, group: "" })
                             readonly property bool first: index === 0 || (mediaList.files[index - 1] || {}).group !== m.group
+                            // Linked with the row above or below: recorded together.
+                            readonly property bool linkUp: !!m.link && !first && (mediaList.files[index - 1] || {}).link === m.link
+                            readonly property bool linkDown: !!m.link && (mediaList.files[index + 1] || {}).link === m.link
                             width: mediaList.width
                             height: row.height + (groupName.visible ? groupName.height : 0)
                             Label {
@@ -283,6 +344,22 @@ Rectangle {
                             height: bar.collapsed ? 40 : 46
                             radius: 4
                             color: mediaDrag.containsMouse ? "#27272a" : "transparent"
+                            // The link mark: a little checkerboard down the left edge, joining files recorded together.
+                            Image {
+                                objectName: "mediaLink"
+                                visible: !!mediaRow.m.link
+                                x: 0
+                                y: mediaRow.linkUp ? -2 : 6
+                                width: 4
+                                height: parent.height - y + (mediaRow.linkDown ? 2 : -6)
+                                source: "qrc:/icons/link-checker.svg"
+                                sourceSize: Qt.size(4, 4)
+                                fillMode: Image.Tile
+                                smooth: false
+                                ToolTip.visible: linkHover.hovered
+                                ToolTip.text: qsTr("Recorded together: dropping one on the timeline brings the others, linked")
+                                HoverHandler { id: linkHover }
+                            }
                             Rectangle {
                                 id: thumb
                                 x: bar.collapsed ? (parent.width - width) / 2 : 6
@@ -346,6 +423,7 @@ Rectangle {
                                             : mediaRow.m.kind === "model" ? qsTr("%1\nDrag to the picture or the timeline: a turning 3D model").arg(mediaRow.m.path)
                                             : mediaRow.m.kind === "captions" ? qsTr("%1\nDrag to the timeline: its captions start where you let go").arg(mediaRow.m.path)
                                             : qsTr("%1\nDrag to the timeline or the picture; double-click to add it at the playhead").arg(mediaRow.m.path)
+                                              + (mediaRow.m.link ? "\n" + qsTr("Recorded together with the files linked to it: they come along, linked") : "")
                             }
                             Menu {
                                 id: mediaMenu

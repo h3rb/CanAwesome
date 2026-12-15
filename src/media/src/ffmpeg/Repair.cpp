@@ -187,6 +187,9 @@ void extractTrack(const std::string& input, int stream, const std::string& outpu
     o->codecpar->codec_tag = 0;
     o->time_base = s->time_base;
     av_dict_copy(&o->metadata, s->metadata, 0);
+    // Which recording this part of a take came from: its file name, the folder being the same.
+    const auto slash = input.find_last_of("/\\");
+    av_dict_set(&out->metadata, kTakeTag, (slash == std::string::npos ? input : input.substr(slash + 1)).c_str(), 0);
     if ((out->oformat->flags & AVFMT_NOFILE) == 0) check(avio_open(&out->pb, output.c_str(), AVIO_FLAG_WRITE), "open " + output);
     check(avformat_write_header(out.get(), nullptr), "write header");
 
@@ -207,6 +210,15 @@ void extractTrack(const std::string& input, int stream, const std::string& outpu
         check(av_interleaved_write_frame(out.get(), pkt.get()), "write");
     }
     check(av_write_trailer(out.get()), "finish " + output);
+}
+
+std::string takeOf(const std::string& input)
+{
+    AVFormatContext* rawIn = nullptr;
+    if (avformat_open_input(&rawIn, input.c_str(), nullptr, nullptr) < 0) return {};
+    std::unique_ptr<AVFormatContext, InputCloser> in(rawIn);
+    const AVDictionaryEntry* e = av_dict_get(in->metadata, kTakeTag, nullptr, 0);
+    return e != nullptr ? std::string(e->value) : std::string();
 }
 
 } // namespace canawesome::media

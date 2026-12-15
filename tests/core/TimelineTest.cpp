@@ -1482,7 +1482,7 @@ TEST_CASE("faces found in a clip are kept, and blended between samples", "[core]
     CHECK_FALSE(p.tracks[0].clips[0].params.contains("faces"));
 }
 
-TEST_CASE("clips pinned together move, trim, split and delete as one until unpinned", "[core][timeline][pin]")
+TEST_CASE("linked clips move, trim, split and delete as one until unlinked", "[core][timeline][pin]")
 {
     Project p;
     CommandBus bus;
@@ -1498,7 +1498,7 @@ TEST_CASE("clips pinned together move, trim, split and delete as one until unpin
     CHECK(Project::fromJson(p.toJson()).media[0].speakersApart);
 
     bus.execute("clip.link", {{"clips", {screen, speakers}}});
-    CHECK(bus.undoLabel() == "Pin clips");
+    CHECK(bus.undoLabel() == "Link clips");
     const auto at = [&](const std::string& id) -> const Clip& {
         for (const auto& t : p.tracks)
             for (const auto& c : t.clips)
@@ -1506,7 +1506,7 @@ TEST_CASE("clips pinned together move, trim, split and delete as one until unpin
         FAIL("no clip " << id);
         throw 0;
     };
-    CHECK(at(screen).pinned());
+    CHECK(at(screen).linked());
     CHECK(at(screen).link == at(speakers).link);
 
     // Moving either moves both, keeping the 50 ms between them.
@@ -1542,15 +1542,15 @@ TEST_CASE("clips pinned together move, trim, split and delete as one until unpin
     CHECK(at(screen).link == at(speakers).link);
 
     // Unpinned, the speakers move alone; pinned again, they follow from where they are.
-    bus.execute("clip.pin", {{"clip", speakers}, {"pinned", false}});
-    CHECK(bus.undoLabel() == "Unpin clip");
-    CHECK(!at(speakers).pinned());
+    bus.execute("clip.set-link", {{"clip", speakers}, {"linked", false}});
+    CHECK(bus.undoLabel() == "Unlink clip");
+    CHECK(!at(speakers).linked());
     bus.execute("clip.move", {{"clip", speakers}, {"start", 1.9}});
     CHECK(at(screen).start == 2'000'000);
     bus.execute("clip.move", {{"clip", screen}, {"start", 1.5}});
     CHECK(at(speakers).start == 1'900'000);
-    CHECK(Project::fromJson(p.toJson()).toJson() == p.toJson()); // link and unpinned are saved
-    bus.execute("clip.pin", {{"clip", speakers}, {"pinned", true}});
+    CHECK(Project::fromJson(p.toJson()).toJson() == p.toJson()); // link and unlinked are saved
+    bus.execute("clip.pin", {{"clip", speakers}, {"pinned", true}}); // the old name still links
     bus.execute("clip.move", {{"clip", screen}, {"start", 1.0}});
     CHECK(at(speakers).start == 1'400'000);
     CHECK(failure(bus, "clip.pin", {{"clip", speakers}, {"pinned", true}}).find("already") != std::string::npos);
@@ -1630,4 +1630,182 @@ TEST_CASE("the Preview tab's window size is saved with the project and undo leav
     CHECK(p.editorWindow["width"] == 1600);
     const Project back = Project::fromJson(p.toJson());
     CHECK(back.editorWindow == p.editorWindow);
+}
+
+TEST_CASE("clips pinned to the timeline keep their time; pinned on the canvas, their place", "[core][timeline][pin]")
+{
+    Project p;
+    CommandBus bus;
+    addTimelineCommands(bus, p);
+    const auto media = bus.execute("media.add", {{"path", "a.mp4"}, {"duration", 10.0}})["id"].get<std::string>();
+    const auto track = bus.execute("track.add", {})["id"].get<std::string>();
+    const auto first = bus.execute("clip.add", {{"track", track}, {"media", media}, {"start", 0.0}, {"duration", 2.0}})["id"].get<std::string>();
+    const auto second = bus.execute("clip.add", {{"track", track}, {"media", media}, {"start", 4.0}, {"duration", 2.0}})["id"].get<std::string>();
+    const auto at = [&](const std::string& id) -> const Clip& {
+        for (const auto& t : p.tracks)
+            for (const auto& c : t.clips)
+                if (c.id == id) return c;
+        FAIL("no clip " << id);
+        return p.tracks[0].clips[0];
+    };
+
+    bus.execute("clip.pin", {{"clip", second}, {"timeline", true}});
+    CHECK(bus.undoLabel() == "Pin clip to the timeline");
+    CHECK(at(second).timePinned);
+    CHECK(Project::fromJson(p.toJson()).toJson() == p.toJson());
+    CHECK(failure(bus, "clip.move", {{"clip", second}, {"start", 5.0}}).find("pinned to the timeline") != std::string::npos);
+    CHECK(failure(bus, "clip.trim", {{"clip", second}, {"edge", "start"}, {"to", 4.5}}).find("pinned") != std::string::npos);
+    bus.execute("clip.trim", {{"clip", second}, {"edge", "end"}, {"to", 5.5}}); // its end may change: its time stays
+    CHECK(failure(bus, "track.close-gaps", {{"track", track}}).find("pinned") != std::string::npos);
+    CHECK(failure(bus, "timeline.insert", {{"at", 1.0}, {"duration", 1.0}}).find("pinned") != std::string::npos);
+    CHECK(failure(bus, "clip.delete", {{"clip", first}, {"ripple", true}}).find("pinned") != std::string::npos);
+    CHECK(at(second).start == 4'000'000);
+    bus.execute("clip.pin", {{"clip", second}, {"timeline", false}});
+    bus.execute("clip.move", {{"clip", second}, {"start", 5.0}});
+    CHECK(at(second).start == 5'000'000);
+
+    bus.execute("clip.pin", {{"clip", first}, {"canvas", true}});
+    CHECK(at(first).canvasPinned);
+    CHECK(failure(bus, "clip.set-keyframe", {{"clip", first}, {"at", 0.5}, {"x", 100.0}}).find("pinned on the canvas") != std::string::npos);
+    bus.execute("clip.set-keyframe", {{"clip", first}, {"at", 0.5}, {"opacity", 0.5}}); // not where it is: allowed
+    bus.execute("clip.pin", {{"clip", first}, {"canvas", false}});
+    bus.execute("clip.set-keyframe", {{"clip", first}, {"at", 0.5}, {"x", 100.0}});
+    CHECK(failure(bus, "clip.pin", {{"clip", first}}).find("timeline, canvas") != std::string::npos);
+}
+
+TEST_CASE("pictures keep their place on the canvas when tracks are added, moved or deleted", "[core][timeline]")
+{
+    Project p;
+    CommandBus bus;
+    addTimelineCommands(bus, p);
+    const auto media = bus.execute("media.add", {{"path", "a.mp4"}, {"duration", 10.0}})["id"].get<std::string>();
+    const auto screen = bus.execute("track.add", {})["id"].get<std::string>();
+    const auto clip = bus.execute("clip.add", {{"track", screen}, {"media", media}, {"start", 0.0}})["id"].get<std::string>();
+    CHECK(placementSlot(p.tracks[0].clips[0], 0) == 0);
+    bus.execute("track.add", {{"kind", "audio"}, {"at", 0}}); // the screen is the second track now
+    CHECK(p.tracks[1].clips[0].id == clip);
+    CHECK(placementSlot(p.tracks[1].clips[0], 1) == 0); // still placed as the first: it fills the frame
+    bus.undo();
+    CHECK(placementSlot(p.tracks[0].clips[0], 0) == 0);
+
+    // A clip sized up to fill the frame from a lower track (a tile) and then moved to the top track keeps
+    // the tile's place, so it is not drawn three times too big.
+    const auto top = bus.execute("track.add", {{"at", 0}})["id"].get<std::string>();
+    const auto lower = p.tracks[1].id;
+    const auto tile = bus.execute("clip.add", {{"track", lower}, {"media", media}, {"start", 20.0}})["id"].get<std::string>();
+    bus.execute("clip.move", {{"clip", tile}, {"track", top}, {"start", 20.0}});
+    for (const auto& c : p.tracks[0].clips)
+        if (c.id == tile) CHECK(placementSlot(c, 0) == 1);
+}
+
+TEST_CASE("files recorded together are linked in the media", "[core][timeline][pin]")
+{
+    Project p;
+    CommandBus bus;
+    addTimelineCommands(bus, p);
+    const auto screen = bus.execute("media.add", {{"path", "take.mkv"}, {"duration", 10.0}, {"audio", true}})["id"].get<std::string>();
+    const auto speakers = bus.execute("media.add", {{"path", "take speakers.mka"}, {"duration", 9.9}, {"video", false}, {"audio", true}})["id"].get<std::string>();
+    bus.execute("media.link", {{"media", {screen, speakers}}, {"offsets", {0.0, 0.05}}});
+    CHECK(bus.undoLabel() == "Link media");
+    CHECK(!p.media[0].link.empty());
+    CHECK(p.media[0].link == p.media[1].link);
+    CHECK(p.media[1].linkOffset == 50'000);
+    CHECK(Project::fromJson(p.toJson()).toJson() == p.toJson());
+    CHECK(failure(bus, "media.link", {{"media", {screen, speakers}}, {"offsets", {0.0}}}).find("one offset") != std::string::npos);
+}
+
+TEST_CASE("a part of the timeline folds into a group, plays as before, opens, closes and ungroups", "[core][timeline][group]")
+{
+    Project p;
+    CommandBus bus;
+    addTimelineCommands(bus, p);
+    const auto screen = bus.execute("media.add", {{"path", "screen.mkv"}, {"duration", 20.0}, {"audio", true}})["id"].get<std::string>();
+    const auto voice = bus.execute("media.add", {{"path", "voice.wav"}, {"duration", 20.0}, {"video", false}, {"audio", true}})["id"].get<std::string>();
+    const auto v = bus.execute("track.add", {{"name", "Screen"}})["id"].get<std::string>();
+    const auto a = bus.execute("track.add", {{"kind", "audio"}, {"name", "Voice"}})["id"].get<std::string>();
+    const auto sc = bus.execute("clip.add", {{"track", v}, {"media", screen}, {"start", 0.0}, {"duration", 10.0}})["id"].get<std::string>();
+    const auto vc = bus.execute("clip.add", {{"track", a}, {"media", voice}, {"start", 1.0}, {"duration", 8.0}})["id"].get<std::string>();
+    bus.execute("clip.link", {{"clips", {sc, vc}}});
+    const Project before = flattenGroups(p);
+    CHECK_FALSE(hasGroups(p));
+
+    // 2 s to 6 s of both tracks: each clip is split there, and the middles go into the group.
+    const Json made = bus.execute("group.make", {{"from", 2.0}, {"to", 6.0}, {"name", "Demo"}});
+    CHECK(made["track"] == v);
+    CHECK(made["tracks"] == 2);
+    CHECK(hasGroups(p));
+    REQUIRE(p.tracks[0].clips.size() == 3); // before, the group, after
+    const Clip& g = p.tracks[0].clips[1];
+    CHECK(g.plugin == kGroupPlugin);
+    CHECK(g.start == 2'000'000);
+    CHECK(g.duration == 4'000'000);
+    CHECK(g.params["name"] == "Demo");
+    CHECK(p.tracks[1].clips.size() == 2);
+    const auto inner = groupTracks(g);
+    REQUIRE(inner.size() == 2);
+    CHECK(inner[0].clips[0].start == 0);
+    CHECK(inner[0].clips[0].in == 2'000'000);
+    CHECK(inner[1].clips[0].in == 1'000'000); // the voice clip started at 1 s
+
+    // Flattened, it plays as it did: the same pictures and sound at the same times.
+    const Project flat = flattenGroups(p);
+    const auto at = [](const Project& q, Micros t) {
+        std::vector<std::pair<std::string, Micros>> shown; // media, source time
+        for (const auto& tr : q.tracks)
+            for (const auto& c : tr.clips)
+                if (c.start <= t && t < c.end() && c.plugin.empty()) shown.emplace_back(c.media, c.sourceAt(t));
+        std::sort(shown.begin(), shown.end());
+        return shown;
+    };
+    for (const Micros t : {500'000, 1'500'000, 2'000'000, 3'250'000, 5'999'000, 6'000'000, 8'500'000, 9'900'000})
+        CHECK(at(flat, t) == at(before, t));
+
+    // Saved and loaded, it is the same group.
+    CHECK(Project::fromJson(p.toJson()).toJson() == p.toJson());
+
+    // Moved as one clip, its content goes along.
+    bus.execute("clip.move", {{"clip", made["clip"]}, {"start", 12.0}});
+    CHECK(at(flattenGroups(p), 13'000'000) == at(before, 3'000'000));
+
+    // Opened: its content is laid out on tracks of its own, after the track it was on.
+    const Json opened = bus.execute("group.open", {{"clip", made["clip"]}});
+    REQUIRE(opened["tracks"].size() == 2);
+    CHECK_FALSE(hasGroups(p));
+    REQUIRE(p.openGroups.size() == 1);
+    CHECK(p.tracks[1].id == opened["tracks"][0].get<std::string>());
+    CHECK(p.tracks[1].clips[0].start == 12'000'000);
+    // Edited inside: the voice part moves 1 s later, and the screen part pinned to it goes along.
+    bus.execute("clip.move", {{"clip", p.tracks[2].clips[0].id}, {"start", 13.0}});
+    CHECK(p.tracks[1].clips[0].start == 13'000'000);
+    const Json closed = bus.execute("group.close", Json::object());
+    CHECK(p.openGroups.empty());
+    CHECK(closed["start"] == 13.0);
+    CHECK(closed["duration"] == Catch::Approx(4.0));
+    CHECK(p.tracks.size() == 2);
+    CHECK(failure(bus, "group.close", Json::object()).find("no group is open") != std::string::npos);
+
+    // Ungrouped: the clips go back on the tracks they came from.
+    bus.execute("group.ungroup", {{"clip", closed["clip"]}});
+    CHECK_FALSE(hasGroups(p));
+    CHECK(p.tracks.size() == 2);
+    CHECK(p.tracks[0].clips.size() == 3);
+    CHECK(p.tracks[1].clips.size() == 3);
+
+    // Undo goes back to before the group, one step at a time.
+    for (int i = 0; i < 6; ++i) bus.undo();
+    CHECK(p.toJson()["tracks"] == before.toJson()["tracks"]);
+
+    // A filter track cannot be grouped; a split group's halves keep apart ids when flattened and opened.
+    const auto f = bus.execute("track.add", {{"kind", "filter"}})["id"].get<std::string>();
+    CHECK(failure(bus, "group.make", {{"from", 0.0}, {"to", 1.0}, {"tracks", {f}}}).find("filter") != std::string::npos);
+    const Json g2 = bus.execute("group.make", {{"from", 0.0}, {"to", 4.0}});
+    bus.execute("clip.split", {{"clip", g2["clip"]}, {"at", 2.0}});
+    const Project flat2 = flattenGroups(p);
+    std::vector<std::string> ids;
+    for (const auto& tr : flat2.tracks)
+        for (const auto& c : tr.clips) ids.push_back(c.id);
+    std::sort(ids.begin(), ids.end());
+    CHECK(std::adjacent_find(ids.begin(), ids.end()) == ids.end());
+    // Media in a group is in use.
+    CHECK(failure(bus, "media.remove", {{"media", voice}}).find("used") != std::string::npos);
 }

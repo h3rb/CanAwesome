@@ -25,6 +25,8 @@ class VideoEncoder;
 // keeps (it drops other tags). The editor puts that stream on a track of its own.
 inline constexpr const char* kSourceTag = "CANAWESOME_SOURCE";
 inline constexpr const char* kSpeakersSource = "speakers";
+// The file-level tag naming the recording a speakers or webcam file was copied out of (extractTrack).
+inline constexpr const char* kTakeTag = "CANAWESOME_TAKE";
 inline constexpr const char* kSpeakersHandler = "CanAwesome speakers";
 inline void markSpeakersStream(AVStream* s)
 {

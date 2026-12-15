@@ -11,6 +11,7 @@
 #include "Waveforms.hpp"
 
 #include <QObject>
+#include <QHash>
 #include <QStringList>
 #include <QUrl>
 #include <QVariant>
@@ -25,6 +26,7 @@ class QSaveFile;
 #include <optional>
 #include <functional>
 #include <thread>
+#include <vector>
 #include <memory>
 
 class QLockFile;
@@ -43,6 +45,9 @@ class ProjectController : public QObject {
     Q_PROPERTY(QVariantList sounds READ sounds NOTIFY changed)
     // For the timeline strip: [{id, name, kind, clips: [{id, name, start, duration}]}].
     Q_PROPERTY(QVariantList tracks READ tracks NOTIFY changed)
+    // The groups open for editing, outermost first: [{clip, name, start, duration (seconds, as it was), tracks (ids)}].
+    // The timeline shows just the last one's tracks.
+    Q_PROPERTY(QVariantList openGroups READ openGroups NOTIFY changed)
     // For PreviewItem.overlays: plugin clips (callouts) on overlay tracks, [{id, plugin, params, start, in, duration}].
     Q_PROPERTY(QVariantList overlays READ overlays NOTIFY changed)
     // For PreviewItem.filters: filter clips, [{id, track (its index), start, duration, params, hidden}].
@@ -80,7 +85,7 @@ class ProjectController : public QObject {
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
     Q_PROPERTY(QString undoText READ undoText NOTIFY changed)
     // The project's saved history log, newest first: [{at (ISO time), kind ("do", "undo", "redo", "commit"),
-    // label, agent}].
+    // label, agent (true: an agent made it), agentName (which one)}].
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
     // This session's undo steps for the history sidebar, oldest first: [{label, at (ms since 1970), agent, done}].
     // The done ones come first; the rest are undone and can come back (jumpTo) until committed (commitUndos).
@@ -129,6 +134,7 @@ public:
     QVariantList clips() const;
     QVariantList sounds() const;
     QVariantList tracks() const;
+    QVariantList openGroups() const;
     QVariantList overlays() const;
     QVariantList filters() const;
     static QVariantList filterTypes();
@@ -249,8 +255,13 @@ public:
     // video and sound are probed; .srt captions, .ttf/.otf fonts and .obj/.stl models are kept as they are).
     // One undo step. Returns the media ids, in order (a file already there gives its id); sets error for the
     // files that could not be read.
-    Q_INVOKABLE QStringList stageFiles(const QStringList& paths);
-    Q_INVOKABLE QStringList stageUrls(const QList<QUrl>& urls);
+    // With `withTake`, a file that is part of a recording's take (the recording, its speakers file, a webcam)
+    // brings the rest of the take, linked (media.link), as a recording put on the timeline does.
+    Q_INVOKABLE QStringList stageFiles(const QStringList& paths, bool withTake = false);
+    Q_INVOKABLE QStringList stageUrls(const QList<QUrl>& urls, bool withTake = false);
+    // The other files of the takes these files are part of, not among them or in the media yet (file names):
+    // what stageUrls with `withTake` would bring too. Empty when they are no part of a take.
+    Q_INVOKABLE QStringList takeFilesFor(const QList<QUrl>& urls) const;
     // A media file dragged from the palette and dropped, as one undo step: `where` has at (seconds); track (an
     // existing track's index) or newTrackAt (where a new track goes in); x, y and scale (canvas units: where
     // the picture's middle goes, and its size) when dropped on the picture; clip (a text clip a font was dropped
@@ -284,7 +295,17 @@ public:
     QString journalPath() const { return journalPath_; }
 
     core::CommandBus& bus() { return bus_; }
+    // The agent whose request is running (AgentServer), or empty for the person: the undo steps it records
+    // carry its name in the history log ("agent": name), so the history can mark them.
+    void setActingAgent(const QString& name) { actingAgent_ = name.toStdString(); }
     const core::Project& project() const { return project_; }
+    // The project as it plays and exports: its groups laid out (core::flattenGroups). The project itself when
+    // it has none. Made once after each change.
+    const core::Project& rendered() const
+    {
+        if (!rendered_) rendered_ = core::hasGroups(project_) ? std::optional<core::Project>(core::flattenGroups(project_)) : std::nullopt;
+        return rendered_ ? *rendered_ : project_;
+    }
 
 signals:
     void changed();
@@ -319,7 +340,12 @@ private:
     // The lists QML reads (clips, sounds, tracks, overlays, filters, zooms, cursors, captions, markers), made
     // once after each change: dozens of bindings read them, and tracks() looks at files on disk for each clip.
     mutable std::array<std::optional<QVariantList>, 9> lists_;
-    void forgetLists() const { lists_.fill(std::nullopt); }
+    mutable std::optional<core::Project> rendered_;
+    void forgetLists() const
+    {
+        lists_.fill(std::nullopt);
+        rendered_.reset();
+    }
     QVariantList clipsNow() const;
     QVariantList soundsNow() const;
     QVariantList tracksNow() const;
@@ -355,6 +381,28 @@ private:
     // audio track of its own, all pinned to the screen clip so they stay in step. Part of the caller's undo group.
     void addTakeParts(const QString& path, const QString& screenClip, const QString& screenTrack, double start, double seconds,
                       const QString& speakers, double speakersOffset, bool video);
+    // The recording whose take `path` is part of (itself for a recording with a speakers track or webcams; the
+    // file it was copied out of for a speakers or webcam file), or "" for a file that is no part of one.
+    QString takeRecordingFor(const QString& path) const;
+    // The files a recording's take is made of besides the recording: [{path, offset (seconds after the
+    // recording's start), speakers (true for its speakers file), stream (to copy out when not there yet)}].
+    struct TakePart {
+        QString path;
+        double offset = 0;
+        bool speakers = false;
+        int stream = -1;
+    };
+    std::vector<TakePart> takePartsOf(const QString& recording) const;
+    // Every media file's take link: its own (media.link), or for media linked before media kept links, the link
+    // of its clips. id -> {link, offset seconds}.
+    struct MediaLink {
+        QString link;
+        double offset = 0;
+    };
+    QHash<QString, MediaLink> mediaLinks() const;
+    // After `clipId` (of `mediaId`) is dropped at `at` seconds: the other files of its take on tracks of their
+    // own, in step with it as they were recorded, all linked. Part of the caller's undo group.
+    void addLinkedMedia(const QString& mediaId, const QString& clipId, double at);
     void setError(const QString& e);
     // A new journal whose base is the project as it is now (after new, open, save or a recovery).
     void restartJournal();
@@ -373,6 +421,7 @@ private:
     QString journalPath_;
     std::unique_ptr<QLockFile> lock_; // held while this run owns journalPath_
     bool replaying_ = false;
+    std::string actingAgent_; // setActingAgent
     QVariantList recoverable_;
     Waveforms waveforms_;
     Transcription transcription_;

@@ -277,4 +277,6 @@ Callouts, steps, highlights and arrows are plugins: small JavaScript programs th
 
 ## AI agents
 
-CanAwesome can be driven by an AI agent or a script on your computer: **Agents: off** in the toolbar turns on a local socket for it, and `canawesome-cli mcp` connects an MCP client such as Claude. It is off until you turn it on, and only programs running as you on this computer can connect. Commands: [docs/dev/commands.md](../dev/commands.md).
+CanAwesome can be driven by an AI agent or a script on your computer: **Agents: off** in the toolbar (or **Preferences → Agents**) turns on a local socket for it, and `canawesome-cli mcp` connects an MCP client such as Claude. It is off until you turn it on, and only programs running as you on this computer can connect. Agents can also look at the timeline frame by frame and listen to it, and what they change is marked as theirs in the undo history.
+
+For an agent to connect without any helper program, tick **Real-time socket for agents (MCP)** under **Preferences → Agents → Network Security**. CanAwesome is then an MCP server at `http://127.0.0.1:47800/mcp`; **Copy Claude Code command** copies the line that adds it to Claude Code. Only this computer can connect unless you list other addresses (WSL, another computer on your network); they always need the access token shown there. Commands: [docs/dev/commands.md](../dev/commands.md).

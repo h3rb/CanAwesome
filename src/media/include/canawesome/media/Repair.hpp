@@ -49,7 +49,12 @@ struct SpeakersTrack {
 };
 [[nodiscard]] SpeakersTrack speakersTrack(const std::string& input);
 
-// Copies track `stream` of `input`, alone, into a new file at `output` without re-encoding.
+// Copies track `stream` of `input`, alone, into a new file at `output` without re-encoding. The new file is
+// marked with the name of the recording it came from (takeOf), so it can be found again with it.
 void extractTrack(const std::string& input, int stream, const std::string& output);
+
+// The file name (no folder) of the recording a file was copied out of by extractTrack (its speakers file, a
+// webcam): "" for a file not marked so, or one FFmpeg cannot read.
+[[nodiscard]] std::string takeOf(const std::string& input);
 
 } // namespace canawesome::media

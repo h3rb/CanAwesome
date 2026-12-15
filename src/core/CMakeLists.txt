@@ -32,6 +32,7 @@ add_library(canawesome_core STATIC
     src/CommandBus.cpp
     src/Controls.cpp
     src/Journal.cpp
+    src/Mcp.cpp
     src/Rpc.cpp
     src/Timeline.cpp)
 add_library(CanAwesome::core ALIAS canawesome_core)
