@@ -20,6 +20,15 @@ std::unique_ptr<Plugin> make(const std::string& script, const PluginLimits& limi
     return Plugin::fromSource(kManifest, script, limits);
 }
 
+// Loads a built-in plugin to check what it draws. Its speed is not under test here (the time budget has its
+// own tests), so it gets a budget that a debug build under the sanitizers also meets.
+std::unique_ptr<Plugin> builtin(const std::filesystem::path& folder)
+{
+    PluginLimits limits;
+    limits.callBudgetMs = 1000;
+    return Plugin::loadFolder(folder, limits);
+}
+
 // Runs render() once and returns the error text, or "" if it succeeded.
 std::string failure(Plugin& p)
 {
@@ -45,7 +54,7 @@ TEST_CASE("colours parse in the three hex forms")
 
 TEST_CASE("the built-in callout draws its box, arrow and text")
 {
-    auto p = Plugin::loadFolder(std::filesystem::path(CANAWESOME_BUILTIN_PLUGINS) / "callout");
+    auto p = builtin(std::filesystem::path(CANAWESOME_BUILTIN_PLUGINS) / "callout");
     CHECK(p->name() == "Callout");
     const int id = p->addInstance(R"({"text": "Save", "x": 500, "y": 200})");
     std::vector<Shape> shapes;
@@ -167,7 +176,7 @@ TEST_CASE("the built-in step number, highlight and arrow draw their shapes")
     const auto folder = std::filesystem::path(CANAWESOME_BUILTIN_PLUGINS);
     std::vector<Shape> shapes;
 
-    auto step = Plugin::loadFolder(folder / "step");
+    auto step = builtin(folder / "step");
     REQUIRE(step->render(step->addInstance(R"({"number": "3"})"), 1.0, shapes));
     REQUIRE(shapes.size() == 3);
     CHECK(shapes[2].kind == ShapeKind::Text);
@@ -177,7 +186,7 @@ TEST_CASE("the built-in step number, highlight and arrow draw their shapes")
     CHECK(shapes.empty());
 
     // The highlight leaves its rectangle clear: four dimming bands around it and an outline.
-    auto highlight = Plugin::loadFolder(folder / "highlight");
+    auto highlight = builtin(folder / "highlight");
     REQUIRE(highlight->render(highlight->addInstance(R"({"x": 100, "y": 100, "w": 200, "h": 100})"), 1.0, shapes));
     REQUIRE(shapes.size() == 5);
     CHECK(shapes[0].h == 100.0f);
@@ -186,7 +195,7 @@ TEST_CASE("the built-in step number, highlight and arrow draw their shapes")
     shapes.clear();
 
     // The arrow grows to its tip.
-    auto arrow = Plugin::loadFolder(folder / "arrow");
+    auto arrow = builtin(folder / "arrow");
     const int a = arrow->addInstance(R"({"x": 100, "y": 100, "targetX": 500, "targetY": 100})");
     REQUIRE(arrow->render(a, 1.0, shapes));
     REQUIRE(shapes.size() == 2);
@@ -204,7 +213,7 @@ TEST_CASE("the built-in title card and lower third draw their text once they are
     std::vector<Shape> shapes;
 
     // A title: a panel, the heading, and the line under it when there is one.
-    auto title = Plugin::loadFolder(folder / "title");
+    auto title = builtin(folder / "title");
     REQUIRE(title->render(title->addInstance(R"({"text": "Chapter 2", "subtitle": "Exports"})"), 1.0, shapes));
     REQUIRE(shapes.size() == 3);
     CHECK(shapes[0].kind == ShapeKind::Rect);
@@ -220,7 +229,7 @@ TEST_CASE("the built-in title card and lower third draw their text once they are
     CHECK(shapes.empty());
 
     // A lower third: the stripe first, then the bar, then left-aligned text inside the bar.
-    auto lower = Plugin::loadFolder(folder / "lower-third");
+    auto lower = builtin(folder / "lower-third");
     const int l = lower->addInstance(R"({"text": "Sam Lee", "subtitle": "Support lead", "x": 100, "y": 800})");
     REQUIRE(lower->render(l, 0.05, shapes));
     REQUIRE(shapes.size() == 1);
@@ -238,11 +247,13 @@ TEST_CASE("the built-in keys callout draws a cap per key on one panel")
 {
     const auto folder = std::filesystem::path(CANAWESOME_BUILTIN_PLUGINS);
     std::vector<Shape> shapes;
-    auto keys = Plugin::loadFolder(folder / "keys");
+    auto keys = builtin(folder / "keys");
     const int k = keys->addInstance(R"({"keys": "Ctrl + Shift + S"})");
     REQUIRE(keys->render(k, 0.0, shapes));
     CHECK(shapes.empty());
-    REQUIRE(keys->render(k, 0.5, shapes));
+    const bool drawn = keys->render(k, 0.5, shapes);
+    INFO("plugin error: " << keys->lastError());
+    REQUIRE(drawn);
     // The panel, then a cap and its name per key, with a "+" before each but the first.
     REQUIRE(shapes.size() == 9);
     CHECK(shapes[2].text == "Ctrl");
