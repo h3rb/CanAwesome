@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <map>
+#include <optional>
 #include <stdexcept>
 
 namespace canawesome::core {
@@ -143,6 +144,120 @@ Clip clipFromJson(const Json& c)
     return clip;
 }
 
+// The filters attached to a clip (Timeline.hpp: AttachedFilter), as its params keep them.
+bool hasAttached(const Clip& c)
+{
+    return c.params.is_object() && c.params.contains("attached") && c.params["attached"].is_array() && !c.params["attached"].empty();
+}
+
+Json& attachedOf(Clip& c)
+{
+    if (!c.params.is_object()) c.params = Json::object();
+    if (!c.params.contains("attached") || !c.params["attached"].is_array()) c.params["attached"] = Json::array();
+    return c.params["attached"];
+}
+
+// Leaves no empty list behind.
+void tidyAttached(Clip& c)
+{
+    if (c.params.is_object() && c.params.contains("attached") && (!c.params["attached"].is_array() || c.params["attached"].empty()))
+        c.params.erase("attached");
+}
+
+Micros attachedStart(const Json& e) { return toMicros(e.at("start")); }
+Micros attachedDuration(const Json& e) { return toMicros(e.at("duration")); }
+
+void setAttachedTimes(Json& e, Micros start, Micros duration)
+{
+    e["start"] = toSeconds(start);
+    e["duration"] = toSeconds(duration);
+}
+
+// A clip cut in two (a split, time put in or cut out): the left part keeps the filters that start before `leftEnd`
+// (from the clip's start), the right part, which shows the clip from `rightFrom` on, gets the rest, cut where they
+// started before it. Either may be null: those filters go.
+void divideAttached(const Clip& whole, Clip* left, Clip* right, Micros leftEnd, Micros rightFrom)
+{
+    if (!hasAttached(whole)) return;
+    Json l = Json::array(), r = Json::array();
+    for (Json e : whole.params["attached"]) {
+        const Micros start = attachedStart(e), duration = attachedDuration(e);
+        if (start < leftEnd) {
+            l.push_back(std::move(e));
+            continue;
+        }
+        const Micros lost = std::max<Micros>(0, rightFrom - start);
+        if (duration - lost < kMinClip) continue;
+        setAttachedTimes(e, std::max<Micros>(0, start - rightFrom), duration - lost);
+        r.push_back(std::move(e));
+    }
+    if (left != nullptr) {
+        attachedOf(*left) = std::move(l);
+        tidyAttached(*left);
+    }
+    if (right != nullptr) {
+        attachedOf(*right) = std::move(r);
+        tidyAttached(*right);
+    }
+}
+
+// The clip's start moved by `shift` with its end kept (a start trim): its filters stay where they are on the
+// timeline, cut where they would start before it.
+void keepAttachedInPlace(Clip& c, Micros shift)
+{
+    if (!hasAttached(c) || shift == 0) return;
+    Json kept = Json::array();
+    for (Json e : c.params["attached"]) {
+        Micros start = attachedStart(e) - shift, duration = attachedDuration(e);
+        if (start < 0) {
+            duration += start;
+            start = 0;
+        }
+        if (duration < kMinClip) continue;
+        setAttachedTimes(e, start, duration);
+        kept.push_back(std::move(e));
+    }
+    c.params["attached"] = std::move(kept);
+    tidyAttached(c);
+}
+
+// New ids for a copy's attached filters.
+void renewAttached(Project& p, Clip& c)
+{
+    if (!hasAttached(c)) return;
+    for (Json& e : c.params["attached"]) e["id"] = newId(p, 'c');
+}
+
+// An attached filter: the clip it is on, and its place in that clip's list.
+struct AttachedRef {
+    Track* track;
+    std::size_t clip;
+    std::size_t index;
+    Clip& host() const { return track->clips[clip]; }
+    Json& entry() const { return host().params["attached"][index]; }
+};
+
+std::optional<AttachedRef> findAttached(Project& p, const std::string& id)
+{
+    for (auto& t : p.tracks)
+        for (std::size_t i = 0; i < t.clips.size(); ++i) {
+            if (!hasAttached(t.clips[i])) continue;
+            const Json& list = t.clips[i].params["attached"];
+            for (std::size_t k = 0; k < list.size(); ++k)
+                if (list[k].value("id", std::string()) == id) return AttachedRef{&t, i, k};
+        }
+    return std::nullopt;
+}
+
+// An attached filter as commands return it: on the timeline, with the clip it is on.
+Json attachedJson(const AttachedRef& ref)
+{
+    const Json& e = ref.entry();
+    const Clip& host = ref.host();
+    return {{"id", e["id"]}, {"clip", host.id}, {"plugin", "filter"}, {"start", toSeconds(host.start + attachedStart(e))},
+            {"duration", e["duration"]}, {"params", e["params"]}};
+}
+
 // The ids of the other clips pinned with `c`: none when it is not pinned.
 std::vector<std::string> partnersOf(const Project& p, const Clip& c)
 {
@@ -201,6 +316,7 @@ void trimClip(const Project& p, Clip& c, bool startEdge, Micros to, bool follow)
         c.in += c.sourceSpan(shift);
         c.start += shift;
         c.duration -= shift;
+        keepAttachedInPlace(c, shift);
     } else {
         Micros duration = to - c.start;
         if (c.in + c.sourceSpan(duration) > m.duration) {
@@ -227,10 +343,13 @@ struct Relinker {
     }
 };
 
-// Puts a new track on top of the tracks that make the picture: before the composite divider, if there is one.
+
+// Puts a new track on top of the tracks that make the picture: under the tracks kept on top (Project::pictureTop),
+// or, for a zoom or caption track, on top of all of them; before the composite divider, if there is one.
 Track& insertBeforeDivider(Project& p, Track t)
 {
-    const auto at = p.tracks.begin() + static_cast<std::ptrdiff_t>(p.compositeIndex());
+    const bool onTop = t.kind == "zoom" || t.kind == "caption";
+    const auto at = p.tracks.begin() + static_cast<std::ptrdiff_t>(onTop ? p.compositeIndex() : p.pictureTop());
     return *p.tracks.insert(at, std::move(t));
 }
 
@@ -281,7 +400,7 @@ Track& filterTrack(Project& p, Micros start, Micros end)
     const auto divider = static_cast<std::ptrdiff_t>(p.compositeIndex());
     for (auto it = std::make_reverse_iterator(p.tracks.begin() + divider); it != p.tracks.rend(); ++it) {
         if (it->kind == "caption" || it->kind == "zoom") continue; // drawn over everything anyway
-        if (it->kind != "filter") break;
+        if (it->kind != "filter" || !it->whole) break;
         const bool free = std::none_of(it->clips.begin(), it->clips.end(), [&](const Clip& c) { return start < c.end() && c.start < end; });
         if (free) return *it;
     }
@@ -290,6 +409,7 @@ Track& filterTrack(Project& p, Micros start, Micros end)
     t.id = newId(p, 't');
     t.kind = "filter";
     t.name = filters == 0 ? "Filters" : "Filters " + std::to_string(filters + 1);
+    t.whole = true;
     // Under any caption or zoom track at the top, which are not pictures, and before the divider.
     auto at = p.tracks.begin() + divider;
     while (at != p.tracks.begin() && ((at - 1)->kind == "caption" || (at - 1)->kind == "zoom")) --at;
@@ -485,6 +605,47 @@ std::size_t Project::compositeIndex() const
     return tracks.size();
 }
 
+std::size_t Project::pictureTop() const
+{
+    // Zoom and caption tracks are not pictures: they stay on top only with a whole-picture filter track there.
+    const std::size_t top = compositeIndex();
+    std::size_t i = top;
+    bool whole = false;
+    while (i > 0) {
+        const Track& t = tracks[i - 1];
+        if (t.kind != "zoom" && t.kind != "caption" && !(t.kind == "filter" && t.whole)) break;
+        whole = whole || t.kind == "filter";
+        --i;
+    }
+    return whole ? i : top;
+}
+
+std::vector<AttachedFilter> attachedFilters(const Project& p)
+{
+    std::vector<AttachedFilter> out;
+    const Micros end = p.duration();
+    for (std::size_t t = 0; t < p.tracks.size(); ++t) {
+        for (const Clip& c : p.tracks[t].clips) {
+            if (!hasAttached(c)) continue;
+            for (const Json& e : c.params["attached"]) {
+                AttachedFilter f;
+                f.id = e.value("id", std::string());
+                f.host = c.id;
+                f.track = t;
+                f.start = c.start + attachedStart(e);
+                f.duration = std::min(attachedDuration(e), end - f.start);
+                if (f.duration <= 0) continue;
+                f.params = e.value("params", Json::object());
+                if (!f.params.is_object()) f.params = Json::object();
+                f.params["scope"] = "layer";
+                f.params["target"] = t;
+                out.push_back(std::move(f));
+            }
+        }
+    }
+    return out;
+}
+
 std::string mediaKindForPath(const std::string& path)
 {
     const auto dot = path.find_last_of('.');
@@ -533,6 +694,7 @@ Json Project::toJson() const
         Json tj = {{"id", t.id}, {"kind", t.kind}, {"name", t.name}, {"clips", std::move(clips)}};
         if (t.hidden) tj["hidden"] = true;
         if (t.muted) tj["muted"] = true;
+        if (t.whole) tj["whole"] = true;
         j["tracks"].push_back(std::move(tj));
     }
     if (!look.empty()) j["look"] = look;
@@ -586,6 +748,7 @@ Project Project::fromJson(const Json& j)
             t.name = tj.value("name", std::string());
             t.hidden = tj.value("hidden", false);
             t.muted = tj.value("muted", false);
+            t.whole = t.kind == "filter" && tj.value("whole", false);
             for (const auto& c : tj.at("clips")) {
                 Clip clip = clipFromJson(c);
                 if (clip.plugin.empty() && p.findMedia(clip.media) == nullptr) {
@@ -594,6 +757,15 @@ Project Project::fromJson(const Json& j)
                 place(t, std::move(clip));
             }
             p.tracks.push_back(std::move(t));
+        }
+        // Projects from before whole-picture filter tracks: the filter track on top of the picture is one.
+        if (std::none_of(p.tracks.begin(), p.tracks.end(), [](const Track& t) { return t.whole; })) {
+            for (std::size_t i = p.compositeIndex(); i > 0; --i) {
+                Track& t = p.tracks[i - 1];
+                if (t.kind == "zoom" || t.kind == "caption") continue;
+                if (t.kind == "filter") t.whole = true;
+                break;
+            }
         }
         return p;
     } catch (const std::invalid_argument&) {
@@ -652,6 +824,7 @@ std::string insertTime(Project& p, Micros at, Micros d, bool holdPictures, const
                 right.fadeIn = 0;
                 right.link = relink(c.link);
                 if (right.params.is_object()) right.params.erase("transition");
+                divideAttached(c, &c, &right, at - c.start, at - c.start);
                 const bool picture = holdPictures && t.kind == "video" && showsVideo(c);
                 Clip hold = c;
                 Clip left = std::move(c);
@@ -772,7 +945,8 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     if (divider && t.name.empty()) t.name = "Composite";
                     // Without `at`: on top of the tracks that make the picture; the divider itself goes on top of all.
                     const auto at = a.contains("at") ? std::min(a["at"].get<std::size_t>(), p.tracks.size())
-                                                     : (divider ? p.tracks.size() : p.compositeIndex());
+                                                     : divider ? p.tracks.size()
+                                                     : (t.kind == "zoom" || t.kind == "caption") ? p.compositeIndex() : p.pictureTop();
                     const std::string id = t.id;
                     p.tracks.insert(p.tracks.begin() + static_cast<std::ptrdiff_t>(at), std::move(t));
                     checkDivider(p);
@@ -903,6 +1077,16 @@ void addTimelineCommands(CommandBus& bus, Project& p)
             [&p](const Json& a) {
                 return changing(p, [&] {
                     const std::string id = a["clip"].get<std::string>();
+                    if (const auto attached = findAttached(p, id)) {
+                        // Along its clip: it starts somewhere in it.
+                        const Clip& host = attached->host();
+                        if (a.contains("track")) refuse(id + " is attached to " + host.id + ": it stays on that clip");
+                        const Micros start = std::max<Micros>(0, toMicros(a["start"]) - host.start);
+                        if (start > host.duration - kMinClip) refuse(id + " would start after " + host.id + " ends");
+                        Json& e = attached->entry();
+                        setAttachedTimes(e, start, attachedDuration(e));
+                        return attachedJson(*attached);
+                    }
                     const ClipRef ref = clipById(p, id);
                     const Micros delta = toMicros(a["start"]) - ref.clip().start;
                     const std::vector<std::string> partners = partnersOf(p, ref.clip());
@@ -934,6 +1118,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     Track& to = a.contains("track") ? trackById(p, a["track"].get<std::string>()) : *ref.track;
                     c.start = a.contains("start") ? toMicros(a["start"]) : c.end();
                     c.id = newId(p, 'c');
+                    renewAttached(p, c);
                     c.link.clear(); // a copy is pinned to nothing
                     c.unpinned = false;
                     Json out = clipJson(c);
@@ -974,6 +1159,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     Track& to = trackById(p, a["track"].get<std::string>());
                     if (a.contains("start")) c.start = toMicros(a["start"]);
                     c.id = newId(p, 'c');
+                    renewAttached(p, c);
                     c.link.clear(); // a pasted clip is pinned to nothing
                     c.unpinned = false;
                     Json out = clipJson(c);
@@ -992,6 +1178,17 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     const std::string id = a["clip"].get<std::string>();
                     const bool startEdge = a["edge"] == "start";
                     const Micros to = toMicros(a["to"]);
+                    if (const auto attached = findAttached(p, id)) {
+                        // Its start stays in its clip; its end may run past the clip's.
+                        const Clip& host = attached->host();
+                        Json& e = attached->entry();
+                        const Micros start = host.start + attachedStart(e), end = start + attachedDuration(e);
+                        const Micros from = startEdge ? std::clamp(to, host.start, host.end() - kMinClip) : start;
+                        const Micros until = startEdge ? end : to;
+                        if (until - from < kMinClip) refuse("trim would leave less than 1 ms");
+                        setAttachedTimes(e, from - host.start, until - from);
+                        return attachedJson(*attached);
+                    }
                     const ClipRef ref = clipById(p, id);
                     const Micros delta = to - (startEdge ? ref.clip().start : ref.clip().end());
                     const std::vector<std::string> partners = partnersOf(p, ref.clip());
@@ -1041,6 +1238,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                         second.fadeIn = 0;
                         if (first.pinned()) second.link = rightLink;
                         if (second.params.is_object()) second.params.erase("transition"); // it stays at the clip's start
+                        divideAttached(first, &first, &second, at - first.start, at - first.start);
                         if (first.params.is_object()) first.params.erase("transitionOut"); // and this one at its end
                         // A caption's timed words go with the half they are spoken in.
                         if (const std::vector<CaptionWord> words = captionWords(first); !words.empty()) {
@@ -1068,6 +1266,13 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 const bool ripple = a.value("ripple", false);
                 CommandResult r = changing(p, [&] {
                     const std::string id = a["clip"].get<std::string>();
+                    if (const auto attached = findAttached(p, id)) {
+                        Clip& host = attached->host();
+                        Json& list = host.params["attached"];
+                        list.erase(list.begin() + static_cast<std::ptrdiff_t>(attached->index));
+                        tidyAttached(host);
+                        return Json{{"moved", 0}, {"deleted", 1}};
+                    }
                     std::vector<std::string> ids{id};
                     for (const auto& o : partnersOf(p, clipById(p, id).clip())) ids.push_back(o);
                     int moved = 0;
@@ -1191,6 +1396,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                                 right.duration = c.end() - to;
                                 right.fadeIn = 0;
                                 if (right.params.is_object()) right.params.erase("transition");
+                                divideAttached(c, hasLeft ? &c : nullptr, &right, from - c.start, to - c.start);
                                 if (hasLeft) {
                                     Clip left = std::move(c);
                                     left.duration = from - left.start;
@@ -1201,6 +1407,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                                 kept.push_back(std::move(right));
                             } else if (hasLeft) {
                                 c.duration = from - c.start;
+                                divideAttached(Clip(c), &c, nullptr, from - c.start, to - c.start);
                                 c.fadeOut = 0;
                                 if (c.params.is_object()) c.params.erase("transitionOut");
                                 kept.push_back(std::move(c));
@@ -1981,6 +2188,46 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 });
             });
 
+    bus.add({"filter.attach",
+             "Attach filters to a video clip: they run on its track only, from `start` (seconds on the timeline, in the clip) "
+             "for `duration`, and move, trim, split and go with the clip. Past the clip's end they go on over whatever follows "
+             "it on that track. Takes filter.add's filters, preset, fade and name. clip.move, clip.trim, clip.delete and "
+             "filter.set take the id it returns",
+             schema(R"({"type":"object","properties":{"clip":{"type":"string"},"start":{"type":"number","minimum":0},
+                        "duration":{"type":"number","minimum":0.05,"default":5},"filters":{"type":"array","items":{"type":"object"}},
+                        "fade":{"type":"number","minimum":0,"maximum":10},"fadeIn":{"type":"number","minimum":0},"fadeOut":{"type":"number","minimum":0},
+                        "name":{"type":"string","maxLength":80},"preset":{"type":"string"}},
+                        "required":["clip","start"],"additionalProperties":false})")},
+            [&p](const Json& a) {
+                CommandResult r = changing(p, [&] {
+                    const ClipRef ref = clipById(p, a["clip"].get<std::string>());
+                    Clip& host = ref.clip();
+                    if (ref.track->kind != "video" || !host.plugin.empty()) refuse(host.id + " is not a video clip: filters attach to video clips");
+                    Json given = a;
+                    if (a.contains("preset")) {
+                        const Json* preset = findFilterPreset(a["preset"].get<std::string>());
+                        if (preset == nullptr) refuse("no filter preset called \"" + a["preset"].get<std::string>() + "\"");
+                        if (!given.contains("filters")) given["filters"] = (*preset)["filters"];
+                        if (!given.contains("name")) given["name"] = (*preset)["name"];
+                        for (const char* k : {"fade", "fadeIn", "fadeOut"})
+                            if (!given.contains(k) && preset->contains(k)) given[k] = (*preset)[k];
+                    }
+                    given["scope"] = "layer";
+                    Json params = filterClipParams(given, Json::object());
+                    if (given.contains("name")) params["name"] = given["name"];
+                    const Micros start = std::max<Micros>(0, toMicros(a["start"]) - host.start);
+                    if (start > host.duration - kMinClip) refuse("the filter would start after " + host.id + " ends");
+                    Json e = {{"id", newId(p, 'c')}, {"params", std::move(params)}};
+                    setAttachedTimes(e, start, toMicros(a["duration"]));
+                    Json& list = attachedOf(host);
+                    if (list.size() >= 32) refuse(host.id + " has 32 filters attached already");
+                    list.push_back(std::move(e));
+                    return attachedJson({ref.track, ref.index, list.size() - 1});
+                });
+                r.label = "Attach filter";
+                return r;
+            });
+
     bus.add({"filter.set", "Change a filter clip: its scope, its whole list of filters (in order), its fade or its name",
              schema(R"({"type":"object","properties":{"clip":{"type":"string"},"scope":{"enum":["below","above","layer","frame"]},
                         "filters":{"type":"array","items":{"type":"object"}},"fade":{"type":"number","minimum":0,"maximum":10},
@@ -1988,6 +2235,14 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                         "name":{"type":"string","maxLength":80}},"required":["clip"],"additionalProperties":false})")},
             [&p](const Json& a) {
                 return changing(p, [&] {
+                    if (const auto attached = findAttached(p, a["clip"].get<std::string>())) {
+                        Json& e = attached->entry();
+                        Json params = filterClipParams(a, e.value("params", Json::object()));
+                        params["scope"] = "layer"; // it runs on its clip's track
+                        if (a.contains("name")) params["name"] = a["name"];
+                        e["params"] = std::move(params);
+                        return attachedJson(*attached);
+                    }
                     Clip& c = clipById(p, a["clip"].get<std::string>()).clip();
                     if (c.plugin != "filter") refuse(c.id + " is not a filter clip");
                     c.params = filterClipParams(a, c.params);

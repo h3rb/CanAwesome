@@ -138,6 +138,28 @@ double seconds(core::Micros us)
     return static_cast<double>(us) / 1e6;
 }
 
+// A clip's attached filters for the strip: [{id, start (on the timeline), duration, name}].
+QVariantList attachedList(const core::Clip& c)
+{
+    QVariantList out;
+    if (!c.params.is_object() || !c.params.contains("attached") || !c.params["attached"].is_array()) return out;
+    for (const core::Json& e : c.params["attached"]) {
+        out.append(QVariantMap{{QStringLiteral("id"), QString::fromStdString(e.value("id", std::string()))},
+                               {QStringLiteral("start"), seconds(c.start) + e.value("start", 0.0)},
+                               {QStringLiteral("duration"), e.value("duration", 0.0)},
+                               {QStringLiteral("name"), QString::fromStdString(core::filterClipName(e.value("params", core::Json::object())))}});
+    }
+    return out;
+}
+
+// A video clip's transition at its start ("transition") or end ("transitionOut"): {type, duration}, or null.
+QVariant transitionMap(const core::Clip& c, const char* key)
+{
+    const core::Transition t = core::transitionOf(c, key);
+    if (t.type.empty()) return {};
+    return QVariantMap{{QStringLiteral("type"), QString::fromStdString(t.type)}, {QStringLiteral("duration"), seconds(t.duration)}};
+}
+
 ProjectController::Probe probeWithFfmpeg(const QString& path)
 {
     // Opening the decoders reads the container header; nothing is decoded.
@@ -1310,6 +1332,18 @@ QVariantList ProjectController::filtersNow() const
                                    {QStringLiteral("hidden"), track.hidden}});
         }
     }
+    // Filters attached to video clips: layer filters on their clip's track.
+    for (const core::AttachedFilter& f : core::attachedFilters(project_)) {
+        const auto& track = project_.tracks[f.track];
+        out.append(QVariantMap{{QStringLiteral("id"), QString::fromStdString(f.id)},
+                               {QStringLiteral("track"), static_cast<int>(f.track)},
+                               {QStringLiteral("trackId"), QString::fromStdString(track.id)},
+                               {QStringLiteral("host"), QString::fromStdString(f.host)},
+                               {QStringLiteral("params"), QJsonDocument::fromJson(QByteArray::fromStdString(f.params.dump())).object().toVariantMap()},
+                               {QStringLiteral("start"), seconds(f.start)},
+                               {QStringLiteral("duration"), seconds(f.duration)},
+                               {QStringLiteral("hidden"), track.hidden}});
+    }
     return out;
 }
 
@@ -1557,11 +1591,15 @@ QVariantList ProjectController::tracksNow() const
                                      {QStringLiteral("duration"), seconds(c.duration)},
                                      {QStringLiteral("link"), QString::fromStdString(c.link)},
                                      {QStringLiteral("pinned"), c.pinned()},
-                                     {QStringLiteral("keyframes"), keyframeList(c)}});
+                                     {QStringLiteral("keyframes"), keyframeList(c)},
+                                     {QStringLiteral("attached"), attachedList(c)},
+                                     {QStringLiteral("transitionIn"), transitionMap(c, "transition")},
+                                     {QStringLiteral("transitionOut"), transitionMap(c, "transitionOut")}});
         }
         out.append(QVariantMap{{QStringLiteral("id"), QString::fromStdString(track.id)},
                                {QStringLiteral("name"), QString::fromStdString(track.name)},
                                {QStringLiteral("kind"), QString::fromStdString(track.kind)},
+                               {QStringLiteral("whole"), track.whole},
                                {QStringLiteral("hidden"), track.hidden},
                                {QStringLiteral("muted"), track.muted},
                                {QStringLiteral("clips"), clips}});
