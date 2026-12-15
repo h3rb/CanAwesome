@@ -1414,6 +1414,21 @@ ApplicationWindow {
                 TabButton { text: qsTr("Preview"); icon.source: Ui.icon("preview"); icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor; ToolTip.visible: hovered; ToolTip.text: qsTr("Edit on the timeline, see the result and export it") }
             }
             ToolButton {
+                icon.source: Ui.icon("waveform")
+                icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                display: Ui.display
+                objectName: "audioEditorButton"
+                text: qsTr("Audio editor")
+                onClicked: audioEditorWindow.raiseEditor()
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Record and edit sound on a waveform in a window of its own: cut, splice, effects, beats. Saves to the media or a file")
+                AudioEditorWindow {
+                    id: audioEditorWindow
+                    project: project
+                    visible: false
+                }
+            }
+            ToolButton {
                 icon.source: Ui.icon("shortcuts")
                 icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
                 display: Ui.display
@@ -4524,6 +4539,7 @@ ApplicationWindow {
                 Layout.preferredWidth: implicitWidth
                 project: project
                 dragger: paletteDrag
+                onEditAudio: path => audioEditorWindow.openFile(path)
             }
         }
     }

@@ -26,6 +26,8 @@ Rectangle {
         property string folded: "" // section names folded shut, "|" between
     }
     property alias collapsed: state.collapsed
+    // A sound or video file to open in the audio editor.
+    signal editAudio(string path)
     property alias tab: state.tab
     implicitWidth: collapsed ? 48 : 300
     color: "#18181b"
@@ -427,6 +429,13 @@ Rectangle {
                             }
                             Menu {
                                 id: mediaMenu
+                                MenuItem {
+                                    objectName: "mediaEditAudio"
+                                    text: qsTr("Edit in the audio editor")
+                                    // Sound, and the sound of a video; not pictures, captions, fonts or models.
+                                    enabled: mediaRow.m.kind === "" && !mediaRow.m.missing && !bar.pictureExt.test(mediaRow.m.path)
+                                    onTriggered: bar.editAudio(mediaRow.m.path)
+                                }
                                 MenuItem {
                                     text: qsTr("Remove from the media")
                                     enabled: mediaRow.m.uses === 0
