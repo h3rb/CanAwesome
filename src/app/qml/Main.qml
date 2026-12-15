@@ -168,6 +168,25 @@ ApplicationWindow {
         case "timeline.zoom-in": timeline.zoomIn(); break
         case "timeline.zoom-out": timeline.zoomOut(); break
         case "timeline.fit": timeline.zoomToFit(); break
+        case "timeline.taller": timeline.taller(); break
+        case "timeline.shorter": timeline.shorter(); break
+        case "timeline.reset-height": timeline.resetHeight(); break
+        case "timeline.group":
+            // The marked part on every track, else the selected clip with the clips linked to it.
+            if (window.rangeIn >= 0 && window.rangeOut > window.rangeIn) timeline.groupRange(window.rangeIn, window.rangeOut)
+            else if (timeline.selectedClip !== "") timeline.groupClip(timeline.selectedClip)
+            break
+        case "timeline.ungroup": {
+            const found = timeline.findClip(timeline.selectedClip)
+            if (found !== null && found.clip.plugin === "group") timeline.ungroupClip(found.clip.id)
+            break
+        }
+        case "timeline.open-group": {
+            const found = timeline.findClip(timeline.selectedClip)
+            if (found !== null && found.clip.plugin === "group") timeline.openGroupClip(found.clip.id)
+            else if (project.openGroups.length > 0) timeline.closeGroup(false)
+            break
+        }
         case "view.zoom-in": preview.zoomAt(1.25, preview.width / 2, preview.height / 2); break
         case "view.zoom-out": preview.zoomAt(1 / 1.25, preview.width / 2, preview.height / 2); break
         case "view.fit": preview.fitView(); break
@@ -4388,6 +4407,13 @@ ApplicationWindow {
                 onSeekRequested: seconds => preview.seek(seconds)
                 onClipAction: action => window.clipMenuAction(action)
                 onPasteRequested: (track, at) => window.pasteClipAt(track, at)
+                // Taller tracks scroll inside the strip rather than squeezing the preview.
+                Layout.preferredHeight: implicitHeight
+                Layout.maximumHeight: Math.max(140, window.height * 0.5)
+                Settings {
+                    category: "timeline"
+                    property alias rowScale: timeline.rowScale
+                }
             }
 
             // Transport.
@@ -4546,6 +4572,12 @@ ApplicationWindow {
     Shortcut { enabled: window.actionAllowed("timeline.zoom-in"); sequences: window.keysOf("timeline.zoom-in"); onActivated: window.runAction("timeline.zoom-in") }
     Shortcut { enabled: window.actionAllowed("timeline.zoom-out"); sequences: window.keysOf("timeline.zoom-out"); onActivated: window.runAction("timeline.zoom-out") }
     Shortcut { enabled: window.actionAllowed("timeline.fit"); sequences: window.keysOf("timeline.fit"); onActivated: window.runAction("timeline.fit") }
+    Shortcut { enabled: window.actionAllowed("timeline.taller"); sequences: window.keysOf("timeline.taller"); onActivated: window.runAction("timeline.taller") }
+    Shortcut { enabled: window.actionAllowed("timeline.shorter"); sequences: window.keysOf("timeline.shorter"); onActivated: window.runAction("timeline.shorter") }
+    Shortcut { enabled: window.actionAllowed("timeline.reset-height"); sequences: window.keysOf("timeline.reset-height"); onActivated: window.runAction("timeline.reset-height") }
+    Shortcut { enabled: window.actionAllowed("timeline.group"); sequences: window.keysOf("timeline.group"); onActivated: window.runAction("timeline.group") }
+    Shortcut { enabled: window.actionAllowed("timeline.ungroup"); sequences: window.keysOf("timeline.ungroup"); onActivated: window.runAction("timeline.ungroup") }
+    Shortcut { enabled: window.actionAllowed("timeline.open-group"); sequences: window.keysOf("timeline.open-group"); onActivated: window.runAction("timeline.open-group") }
     Shortcut { enabled: window.actionAllowed("view.zoom-in"); sequences: window.keysOf("view.zoom-in"); onActivated: window.runAction("view.zoom-in") }
     Shortcut { enabled: window.actionAllowed("view.zoom-out"); sequences: window.keysOf("view.zoom-out"); onActivated: window.runAction("view.zoom-out") }
     Shortcut { enabled: window.actionAllowed("view.fit"); sequences: window.keysOf("view.fit"); onActivated: window.runAction("view.fit") }

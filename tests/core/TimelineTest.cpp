@@ -1713,3 +1713,99 @@ TEST_CASE("files recorded together are linked in the media", "[core][timeline][p
     CHECK(Project::fromJson(p.toJson()).toJson() == p.toJson());
     CHECK(failure(bus, "media.link", {{"media", {screen, speakers}}, {"offsets", {0.0}}}).find("one offset") != std::string::npos);
 }
+
+TEST_CASE("a part of the timeline folds into a group, plays as before, opens, closes and ungroups", "[core][timeline][group]")
+{
+    Project p;
+    CommandBus bus;
+    addTimelineCommands(bus, p);
+    const auto screen = bus.execute("media.add", {{"path", "screen.mkv"}, {"duration", 20.0}, {"audio", true}})["id"].get<std::string>();
+    const auto voice = bus.execute("media.add", {{"path", "voice.wav"}, {"duration", 20.0}, {"video", false}, {"audio", true}})["id"].get<std::string>();
+    const auto v = bus.execute("track.add", {{"name", "Screen"}})["id"].get<std::string>();
+    const auto a = bus.execute("track.add", {{"kind", "audio"}, {"name", "Voice"}})["id"].get<std::string>();
+    const auto sc = bus.execute("clip.add", {{"track", v}, {"media", screen}, {"start", 0.0}, {"duration", 10.0}})["id"].get<std::string>();
+    const auto vc = bus.execute("clip.add", {{"track", a}, {"media", voice}, {"start", 1.0}, {"duration", 8.0}})["id"].get<std::string>();
+    bus.execute("clip.link", {{"clips", {sc, vc}}});
+    const Project before = flattenGroups(p);
+    CHECK_FALSE(hasGroups(p));
+
+    // 2 s to 6 s of both tracks: each clip is split there, and the middles go into the group.
+    const Json made = bus.execute("group.make", {{"from", 2.0}, {"to", 6.0}, {"name", "Demo"}});
+    CHECK(made["track"] == v);
+    CHECK(made["tracks"] == 2);
+    CHECK(hasGroups(p));
+    REQUIRE(p.tracks[0].clips.size() == 3); // before, the group, after
+    const Clip& g = p.tracks[0].clips[1];
+    CHECK(g.plugin == kGroupPlugin);
+    CHECK(g.start == 2'000'000);
+    CHECK(g.duration == 4'000'000);
+    CHECK(g.params["name"] == "Demo");
+    CHECK(p.tracks[1].clips.size() == 2);
+    const auto inner = groupTracks(g);
+    REQUIRE(inner.size() == 2);
+    CHECK(inner[0].clips[0].start == 0);
+    CHECK(inner[0].clips[0].in == 2'000'000);
+    CHECK(inner[1].clips[0].in == 1'000'000); // the voice clip started at 1 s
+
+    // Flattened, it plays as it did: the same pictures and sound at the same times.
+    const Project flat = flattenGroups(p);
+    const auto at = [](const Project& q, Micros t) {
+        std::vector<std::pair<std::string, Micros>> shown; // media, source time
+        for (const auto& tr : q.tracks)
+            for (const auto& c : tr.clips)
+                if (c.start <= t && t < c.end() && c.plugin.empty()) shown.emplace_back(c.media, c.sourceAt(t));
+        std::sort(shown.begin(), shown.end());
+        return shown;
+    };
+    for (const Micros t : {500'000, 1'500'000, 2'000'000, 3'250'000, 5'999'000, 6'000'000, 8'500'000, 9'900'000})
+        CHECK(at(flat, t) == at(before, t));
+
+    // Saved and loaded, it is the same group.
+    CHECK(Project::fromJson(p.toJson()).toJson() == p.toJson());
+
+    // Moved as one clip, its content goes along.
+    bus.execute("clip.move", {{"clip", made["clip"]}, {"start", 12.0}});
+    CHECK(at(flattenGroups(p), 13'000'000) == at(before, 3'000'000));
+
+    // Opened: its content is laid out on tracks of its own, after the track it was on.
+    const Json opened = bus.execute("group.open", {{"clip", made["clip"]}});
+    REQUIRE(opened["tracks"].size() == 2);
+    CHECK_FALSE(hasGroups(p));
+    REQUIRE(p.openGroups.size() == 1);
+    CHECK(p.tracks[1].id == opened["tracks"][0].get<std::string>());
+    CHECK(p.tracks[1].clips[0].start == 12'000'000);
+    // Edited inside: the voice part moves 1 s later, and the screen part pinned to it goes along.
+    bus.execute("clip.move", {{"clip", p.tracks[2].clips[0].id}, {"start", 13.0}});
+    CHECK(p.tracks[1].clips[0].start == 13'000'000);
+    const Json closed = bus.execute("group.close", Json::object());
+    CHECK(p.openGroups.empty());
+    CHECK(closed["start"] == 13.0);
+    CHECK(closed["duration"] == Catch::Approx(4.0));
+    CHECK(p.tracks.size() == 2);
+    CHECK(failure(bus, "group.close", Json::object()).find("no group is open") != std::string::npos);
+
+    // Ungrouped: the clips go back on the tracks they came from.
+    bus.execute("group.ungroup", {{"clip", closed["clip"]}});
+    CHECK_FALSE(hasGroups(p));
+    CHECK(p.tracks.size() == 2);
+    CHECK(p.tracks[0].clips.size() == 3);
+    CHECK(p.tracks[1].clips.size() == 3);
+
+    // Undo goes back to before the group, one step at a time.
+    for (int i = 0; i < 6; ++i) bus.undo();
+    CHECK(p.toJson()["tracks"] == before.toJson()["tracks"]);
+
+    // A filter track cannot be grouped; a split group's halves keep apart ids when flattened and opened.
+    const auto f = bus.execute("track.add", {{"kind", "filter"}})["id"].get<std::string>();
+    CHECK(failure(bus, "group.make", {{"from", 0.0}, {"to", 1.0}, {"tracks", {f}}}).find("filter") != std::string::npos);
+    const Json g2 = bus.execute("group.make", {{"from", 0.0}, {"to", 4.0}});
+    bus.execute("clip.split", {{"clip", g2["clip"]}, {"at", 2.0}});
+    const Project flat2 = flattenGroups(p);
+    std::vector<std::string> ids;
+    for (const auto& tr : flat2.tracks)
+        for (const auto& c : tr.clips) ids.push_back(c.id);
+    std::sort(ids.begin(), ids.end());
+    CHECK(std::adjacent_find(ids.begin(), ids.end()) == ids.end());
+    // Media in a group is in use.
+    CHECK(failure(bus, "media.remove", {{"media", voice}}).find("used") != std::string::npos);
+}

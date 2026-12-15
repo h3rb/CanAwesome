@@ -9,8 +9,12 @@ import CanAwesome
 // clear the selection; click a clip to select it. Drag a clip to move it (sideways in time, up or down
 // to another track) and drag its edges to trim it. Each gesture is one undoable command when you let
 // go. Moves and trims snap to the playhead, the markers and other clips' edges. Ctrl+wheel zooms around the
-// pointer, the wheel scrolls; zoom 1 fits the whole project. A ruler on top shows the time. Right-click a
-// clip for cut, copy, paste, delete, properties and more; right-click empty space on a track to paste there.
+// pointer, the wheel scrolls; zoom 1 (1:1) fits the whole project. Alt+wheel makes the tracks taller or shorter,
+// Shift+wheel scrolls them up and down; the two chips over the track names show both zooms and put them back to
+// 1:1. A track collapses to a thin strip (the arrow by its name). A ruler on top shows the time. Right-click a
+// clip for cut, copy, paste, delete, properties, grouping and more; right-click empty space on a track to paste
+// there. A group folds part of the timeline into one element: double-click it to work inside it, where the strip
+// shows just its tracks until it is closed.
 // A clip let go over others goes on the track beside them, or a new one (in front, or behind when let go high in the
 // row). A filter clip let go on a video track goes in a filter layer just in front of it. Filters attached to a clip
 // show as bands along its top, transitions as wedges at its ends, and a transition between clips on two video
@@ -80,16 +84,159 @@ Rectangle {
     readonly property real visibleSeconds: span / zoom
     readonly property real pxPerSecond: (width - header) / span * zoom
     readonly property int header: 120
-    readonly property int rowHeight: 34
+    // Vertical zoom: 1 is the usual track height (1:1); Alt+wheel, Alt+= and Alt+- change it, Alt+0 resets it.
+    property real rowScale: 1
+    readonly property real minRowScale: 0.5
+    readonly property real maxRowScale: 4
+    readonly property int rowHeight: Math.round(34 * rowScale)
+    // A collapsed track: a thin strip that still shows where its clips are.
+    readonly property int collapsedHeight: 12
     readonly property int rulerHeight: 18
-    readonly property int rowsTop: rulerHeight + 4
+    // While a group is open: the trail back out of it, above the ruler.
+    readonly property var openGroups: project.openGroups
+    readonly property var openGroup: openGroups.length > 0 ? openGroups[openGroups.length - 1] : null
+    readonly property int crumbHeight: openGroup !== null ? 24 : 0
+    readonly property int rowsTop: crumbHeight + rulerHeight + 4
+    // The rows scroll up and down when they are taller than the strip (Shift+wheel, or the bar on the right).
+    property real scrollY: 0
+    readonly property real maxScrollY: Math.max(0, rowsTop + rowsHeight + rowHeight / 2 - height)
+    function clampScrollY(s) { return Math.max(0, Math.min(s, maxScrollY)) }
+    onMaxScrollYChanged: scrollY = clampScrollY(scrollY)
+
+    // While a group is open the strip shows just its tracks.
+    function inScope(t) { return openGroup === null || openGroup.tracks.indexOf(t.id) >= 0 }
+    function trackRowHeight(t) { return !inScope(t) ? 0 : t.collapsed === true ? collapsedHeight : rowHeight }
+    // Each track's top, counted from the first row; the last entry is the bottom of the last row.
+    readonly property var rowTops: {
+        const out = [0]
+        let y = 0
+        for (const t of project.tracks) {
+            y += trackRowHeight(t)
+            out.push(y)
+        }
+        return out
+    }
+    readonly property real rowsHeight: rowTops[rowTops.length - 1]
+    // Track i's top in strip coordinates (i = the track count gives the bottom of the last row).
+    function rowY(i) { return rowsTop + rowTops[Math.max(0, Math.min(i, rowTops.length - 1))] - scrollY }
+    function rowH(i) { return i >= 0 && i < project.tracks.length ? rowTops[i + 1] - rowTops[i] : 0 }
+    // The shown track under strip y, or -1.
+    function rowIndexAt(y) {
+        const rel = y - rowsTop + scrollY
+        for (let i = 0; i < project.tracks.length; ++i)
+            if (rel >= rowTops[i] && rel < rowTops[i + 1]) return i
+        return -1
+    }
+    // The gap between shown rows nearest strip y: 0 is above the first track, the track count below the last.
+    function boundaryAt(y) {
+        const rel = y - rowsTop + scrollY
+        const n = project.tracks.length
+        let best = n, bestD = Infinity
+        for (let i = 0; i <= n; ++i) {
+            const shown = (i < n && rowH(i) > 0) || (i > 0 && rowH(i - 1) > 0) || n === 0
+            if (!shown) continue
+            const d = Math.abs(rowTops[i] - rel)
+            if (d < bestD) { bestD = d; best = i }
+        }
+        return best
+    }
+    function zoomRows(factor) {
+        rowScale = Math.max(minRowScale, Math.min(maxRowScale, rowScale * factor))
+    }
+    function taller() { zoomRows(1.25) }
+    function shorter() { zoomRows(1 / 1.25) }
+    function resetHeight() { rowScale = 1 }
+    // Groups. Opening one shows just its tracks with its time in view; closing it puts the view back as it was.
+    property var viewStack: []
+    function findClip(id) {
+        for (const t of project.tracks)
+            for (const c of t.clips)
+                if (c.id === id) return { clip: c, track: t }
+        return null
+    }
+    function openGroupClip(id) {
+        const found = findClip(id)
+        if (found === null || found.clip.plugin !== "group") return
+        const c = found.clip
+        Qt.callLater(() => {
+            const view = { zoom: zoom, scrollSeconds: scrollSeconds, scrollY: scrollY }
+            if (project.run("group.open", { clip: id }) === undefined) return
+            viewStack = viewStack.concat([view])
+            selectedClip = ""
+            scrollY = 0
+            showRange(c.start, c.start + c.duration)
+        })
+    }
+    // Closes the open group (all of them with `all`) and selects the group it folded back into.
+    function closeGroup(all) {
+        Qt.callLater(() => {
+            let last = null
+            do {
+                const r = project.run("group.close", {})
+                if (r === undefined) break
+                last = r
+                if (viewStack.length > 0) {
+                    const v = viewStack[viewStack.length - 1]
+                    viewStack = viewStack.slice(0, -1)
+                    zoom = v.zoom
+                    scrollSeconds = clampScroll(v.scrollSeconds)
+                    scrollY = v.scrollY
+                }
+            } while (all && project.openGroups.length > 0)
+            if (last !== null && last.clip) selectedClip = last.clip
+        })
+    }
+    // Folds from..to (seconds) of every video, sound and callout track with a clip there into a group.
+    function groupRange(from, to) {
+        Qt.callLater(() => {
+            const r = project.run("group.make", { from: from, to: to })
+            if (r !== undefined) selectedClip = r.clip
+        })
+    }
+    // Folds clip `id` and the clips linked to it (their tracks, over its time) into a group.
+    function groupClip(id) {
+        const found = findClip(id)
+        if (found === null) return
+        const c = found.clip
+        const tracks = [found.track.id]
+        if (c.linked === true && (c.link || "") !== "") {
+            for (const t of project.tracks)
+                if (tracks.indexOf(t.id) < 0 && t.clips.some(o => o.link === c.link && o.linked === true))
+                    tracks.push(t.id)
+        }
+        Qt.callLater(() => {
+            const r = project.run("group.make", { from: c.start, to: c.start + c.duration, tracks: tracks })
+            if (r !== undefined) selectedClip = r.clip
+        })
+    }
+    function ungroupClip(id) {
+        Qt.callLater(() => {
+            if (project.run("group.ungroup", { clip: id }) !== undefined) selectedClip = ""
+        })
+    }
+    // Collapses or expands every track, as one undo step.
+    function collapseAll(collapse) {
+        const ids = project.tracks.filter(t => t.kind !== "composite" && (t.collapsed === true) !== collapse && inScope(t)).map(t => t.id)
+        if (ids.length === 0) return
+        Qt.callLater(() => {
+            project.beginUndoGroup(collapse ? qsTr("Collapse tracks") : qsTr("Expand tracks"))
+            for (const id of ids) project.run("track.set", { track: id, collapsed: collapse })
+            project.endUndoGroup()
+        })
+    }
+    // Shows from..to (seconds) across the strip, with a little room either side.
+    function showRange(from, to) {
+        const len = Math.max(0.5, to - from)
+        zoom = Math.max(1, Math.min(maxZoom, span / (len * 1.1)))
+        scrollSeconds = clampScroll(from - len * 0.05)
+    }
     // Off: moves and trims land where the pointer lets go.
     property bool snapping: true
     readonly property real snapPx: snapping ? 8 : 0
 
     color: "#151517"
     // Half a row under the last track: room to drop something from the sidebar on a new track there.
-    implicitHeight: rowsTop + Math.max(1, project.tracks.length) * rowHeight + rowHeight / 2
+    implicitHeight: rowsTop + Math.max(rowHeight, rowsHeight) + rowHeight / 2
     clip: true
 
     function toSeconds(x) { return Math.max(0, scrollSeconds + (x - header) / pxPerSecond) }
@@ -154,8 +301,18 @@ Rectangle {
         return Math.abs(s - start) <= Math.abs(e - start) ? s : e
     }
 
+    // The shown track nearest strip y: the first or last shown one above or below the rows.
     function trackIndexAt(y) {
-        return Math.max(0, Math.min(project.tracks.length - 1, Math.floor((y - rowsTop) / rowHeight)))
+        const i = rowIndexAt(y)
+        if (i >= 0) return i
+        let first = -1, last = -1
+        for (let k = 0; k < project.tracks.length; ++k) {
+            if (rowH(k) <= 0) continue
+            if (first < 0) first = k
+            last = k
+        }
+        if (first < 0) return 0
+        return y < rowY(first) ? first : last
     }
 
     // Commands run after the gesture's handler returns: the change rebuilds these delegates.
@@ -197,7 +354,7 @@ Rectangle {
     // beside it (behind, the row above, when let go in the row's top third; else in front, the row below) when that
     // track is of its kind and has room, else on a new track there. Returns {track, newTrackAt, label}.
     function besideOccupied(r, fy, from, length, except, kind) {
-        const front = fy >= rowHeight * 0.35
+        const front = fy >= rowH(r) * 0.35
         const n = front ? r + 1 : r - 1
         if (n >= 0 && n < project.tracks.length && project.tracks[n].kind === kind && roomOn(n, from, length, except))
             return { track: n, newTrackAt: -1, label: qsTr("On %1: it would overlap a clip here").arg(trackLabel(n)) }
@@ -255,9 +412,9 @@ Rectangle {
     // seconds, hintFrom and hintTo for a transition between two clips.
     function dropTargetAt(x, y, need, length) {
         const n = project.tracks.length
-        const rel = y - rowsTop
-        const r = Math.floor(rel / rowHeight)
-        const fy = rel - r * rowHeight
+        const r = rowIndexAt(y)
+        const fy = r >= 0 ? y - rowY(r) : 0
+        const h = r >= 0 ? rowH(r) : rowHeight
         const at = snap(toSeconds(Math.max(header, x)), "")
         const len = length > 0 ? length : 0
         const out = { ok: true, at: at, track: -1, newTrackAt: -1, clip: "", edge: "start", clipStart: 0, clipDuration: 0, label: "" }
@@ -306,7 +463,7 @@ Rectangle {
             else out.newTrackAt = divider
             return out
         }
-        const boundary = Math.max(0, Math.min(n, Math.round(rel / rowHeight)))
+        const boundary = boundaryAt(y)
         if (need === "composite") {
             if (divider < n) {
                 out.ok = false
@@ -318,7 +475,8 @@ Rectangle {
             out.newTrackAt = Math.max(boundary, last)
             return out
         }
-        if (row !== null && row.kind === need && fy > 7 && fy < rowHeight - 7) {
+        const edge = Math.min(7, h / 4)
+        if (row !== null && row.kind === need && fy > edge && fy < h - edge) {
             if (len > 0 && (need === "video" || need === "audio" || need === "overlay") && !roomOn(r, at, len, "")) {
                 const b = besideOccupied(r, fy, at, len, "", need)
                 out.track = b.track
@@ -382,6 +540,7 @@ Rectangle {
     function trackTakes(kind, plugin) {
         if (kind === "composite") return false
         if (plugin === "zoom" || plugin === "caption" || plugin === "filter") return kind === plugin
+        if (plugin === "group") return kind === "video" || kind === "audio" || kind === "overlay"
         if (plugin !== "") return kind === "overlay"
         return kind === "video" || kind === "audio"
     }
@@ -391,8 +550,8 @@ Rectangle {
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         onPressed: mouse => {
             if (mouse.button === Qt.RightButton) {
-                const r = Math.floor((mouse.y - strip.rowsTop) / strip.rowHeight)
-                if (mouse.x < strip.header || r < 0 || r >= strip.project.tracks.length) return
+                const r = strip.rowIndexAt(mouse.y)
+                if (mouse.x < strip.header || r < 0 || mouse.y < strip.rowsTop) return
                 spaceMenu.openFor(strip.project.tracks[r], strip.snap(strip.toSeconds(mouse.x), ""))
                 return
             }
@@ -401,7 +560,13 @@ Rectangle {
         }
         onPositionChanged: mouse => { if (pressed) strip.seekRequested(strip.toSeconds(mouse.x)) }
         onWheel: wheel => {
-            if (wheel.modifiers & Qt.ControlModifier) {
+            // Alt turns a wheel sideways on some systems: take whichever way it went.
+            const d = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : wheel.angleDelta.x
+            if (wheel.modifiers & Qt.AltModifier) {
+                strip.zoomRows(Math.pow(1.0015, d))
+            } else if (wheel.modifiers & Qt.ShiftModifier) {
+                strip.scrollY = strip.clampScrollY(strip.scrollY - d / 120 * strip.rowHeight)
+            } else if (wheel.modifiers & Qt.ControlModifier) {
                 strip.zoomAt(Math.pow(1.0015, wheel.angleDelta.y), Math.max(strip.header, wheel.x))
             } else {
                 const d = wheel.angleDelta.x !== 0 ? wheel.angleDelta.x : wheel.angleDelta.y
@@ -414,6 +579,7 @@ Rectangle {
     Item {
         id: ruler
         x: strip.header
+        y: strip.crumbHeight
         width: strip.width - strip.header
         height: strip.rulerHeight
         visible: strip.project.tracks.length > 0
@@ -449,8 +615,9 @@ Rectangle {
         readonly property real rightX: Math.min(strip.width, strip.timeX(to))
         visible: strip.project.tracks.length > 0 && (strip.rangeIn >= 0 || strip.rangeOut >= 0) && to > from && rightX > leftX
         x: leftX
+        y: strip.crumbHeight
         width: rightX - leftX
-        height: strip.height
+        height: strip.height - y
         z: 1
         Rectangle { width: parent.width; height: strip.rulerHeight; color: "#3b82f6"; opacity: 0.35 }
         Rectangle { y: strip.rulerHeight; width: parent.width; height: parent.height - y; color: "#3b82f6"; opacity: 0.08 }
@@ -465,9 +632,19 @@ Rectangle {
         text: qsTr("Add media to start a timeline")
     }
 
-    Column {
+    // The rows, under the ruler, scrolled by scrollY. A drag of a clip shows above them.
+    Item {
+        id: rowsView
+        objectName: "rows"
         y: strip.rowsTop
         width: parent.width
+        height: Math.max(0, strip.height - y)
+        clip: true
+      Item {
+        id: rowsHolder
+        y: -strip.scrollY
+        width: parent.width
+        height: strip.rowsHeight
         // The rows and clips are counted, not handed the lists: a list is new after every edit, and a
         // Repeater given a new list re-creates every delegate in it. With a count, a delegate is only
         // re-created when the count changes; otherwise it reads its new data by index.
@@ -477,8 +654,11 @@ Rectangle {
                 id: row
                 required property int index
                 readonly property var modelData: strip.project.tracks[index] || ({ id: -1, name: "", kind: "", clips: [] })
+                readonly property bool collapsed: modelData.collapsed === true
                 width: strip.width
-                height: strip.rowHeight
+                y: strip.rowTops[index] || 0
+                height: strip.rowH(index)
+                visible: height > 0
                 z: clipsRepeater.dragging ? 1 : 0
 
                 // Track name, over any clip scrolled to the left of the clip area.
@@ -488,14 +668,39 @@ Rectangle {
                     z: 3
                     color: strip.color
                 }
+                // Collapse the track to a thin strip, or open it out again (one undo step, saved with the project).
+                Text {
+                    id: collapseMark
+                    objectName: "trackCollapse"
+                    z: 3
+                    x: 2
+                    width: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: row.modelData.kind !== "composite"
+                    horizontalAlignment: Text.AlignHCenter
+                    text: row.collapsed ? "▸" : "▾"
+                    font.pixelSize: row.collapsed ? 9 : 11
+                    color: collapseArea.containsMouse ? "#f4f4f5" : "#8a8a90"
+                    MouseArea {
+                        id: collapseArea
+                        anchors.fill: parent
+                        anchors.margins: -2
+                        hoverEnabled: true
+                        onClicked: strip.project.run("track.set", { track: row.modelData.id, collapsed: !row.collapsed })
+                        ToolTip.visible: containsMouse
+                        ToolTip.delay: 500
+                        ToolTip.text: row.collapsed ? qsTr("Expand this track") : qsTr("Collapse this track to a thin strip")
+                    }
+                }
                 // Double-click the name to rename the track.
                 Label {
                     id: trackName
                     z: 3
-                    width: strip.header - 8 - toggles.width
-                    x: 6
+                    width: strip.header - 18 - (toggles.visible ? toggles.width : 0)
+                    x: 15
                     anchors.verticalCenter: parent.verticalCenter
                     elide: Text.ElideRight
+                    font.pointSize: row.collapsed ? 7 : Qt.application.font.pointSize
                     color: "#a1a1aa"
                     visible: !nameField.visible
                     text: row.modelData.name !== "" ? row.modelData.name : qsTr("Track %1").arg(row.index + 1)
@@ -526,7 +731,7 @@ Rectangle {
                     visible: false
                     x: 2
                     width: strip.header - 4 - toggles.width
-                    height: parent.height - 6
+                    height: Math.max(20, parent.height - 6)
                     anchors.verticalCenter: parent.verticalCenter
                     font.pixelSize: 11
                     onAccepted: {
@@ -540,6 +745,7 @@ Rectangle {
                 Row {
                     id: toggles
                     z: 3
+                    visible: !row.collapsed && row.height >= 20
                     x: strip.header - width - 4
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 2
@@ -647,26 +853,31 @@ Rectangle {
                                                             : modelData.duration
 
                         x: strip.timeX(shownStart)
-                        y: 3 + trackOffset * strip.rowHeight
+                        // Moved up or down a track: where that track is, however tall the rows between.
+                        readonly property real offsetY: (strip.rowTops[row.index + trackOffset] || 0) - (strip.rowTops[row.index] || 0)
+                        y: (row.collapsed ? 2 : 3) + offsetY
                         // Over its neighbours when filters attached to it run on past its end.
                         z: busy || following ? 2 : (modelData.attached || []).length > 0 ? 1 : 0
                         width: Math.max(2, shownDuration * strip.pxPerSecond)
-                        height: strip.rowHeight - 6
-                        radius: 4
+                        height: Math.max(4, row.height - (row.collapsed ? 4 : 6))
+                        radius: row.collapsed ? 2 : 4
+                        // Groups in green, with the tracks they hold drawn as lines along the top.
+                        readonly property bool groupClip: modelData.plugin === "group"
                         // Callouts in amber, media in blue.
-                        readonly property bool callout: (modelData.plugin || "") !== ""
+                        readonly property bool callout: (modelData.plugin || "") !== "" && !groupClip
                         // Zooms in teal.
                         readonly property bool zoomClip: modelData.plugin === "zoom"
                         // Captions in violet.
                         readonly property bool captionClip: modelData.plugin === "caption"
                         // Filters in rose.
                         readonly property bool filterClip: modelData.plugin === "filter"
-                        color: zoomClip ? (busy ? "#1fb5a8" : selected ? "#17988d" : "#117a71")
+                        color: groupClip ? (busy ? "#3f9a62" : selected ? "#368a56" : "#2b6e45")
+                             : zoomClip ? (busy ? "#1fb5a8" : selected ? "#17988d" : "#117a71")
                              : filterClip ? (busy ? "#e0527f" : selected ? "#cc3f6c" : "#a8325a")
                              : captionClip ? (busy ? "#9a6ee0" : selected ? "#8a5cd4" : "#6c43b0")
                              : callout ? (busy ? "#d99a1e" : selected ? "#c98a12" : "#a36f0c")
                                        : (busy ? "#4f7fd8" : selected ? "#4a72c0" : "#3a5f9f")
-                        border.color: selected ? "#f4f4f5" : zoomClip ? "#2dd4bf" : filterClip ? "#fb7aa5" : captionClip ? "#b794f4" : callout ? "#f0b93a" : "#6b93e0"
+                        border.color: selected ? "#f4f4f5" : groupClip ? "#6ee7a0" : zoomClip ? "#2dd4bf" : filterClip ? "#fb7aa5" : captionClip ? "#b794f4" : callout ? "#f0b93a" : "#6b93e0"
                         border.width: selected ? 2 : 1
                         // A hidden track's clips are dimmed.
                         opacity: (move.active && trackOffset !== 0 ? 0.85 : 1) * (row.modelData.hidden ? 0.4 : 1)
@@ -687,7 +898,7 @@ Rectangle {
                             // For the delegates, where `clip` is the Rectangle's own property.
                             readonly property var clipData: clip.modelData
                             readonly property real clipHeight: clip.height
-                            model: clip.modelData.keyframes || []
+                            model: row.collapsed ? [] : clip.modelData.keyframes || []
                             delegate: Rectangle {
                                 required property var modelData
                                 readonly property real at: (modelData.at - keyMarks.clipData.in) / (keyMarks.clipData.speed || 1) // seconds into the clip
@@ -711,7 +922,7 @@ Rectangle {
                             readonly property real tile: Math.round((clip.height - 2) * 16 / 9)
                             readonly property real shownFrom: Math.max(0, strip.header - clip.x)
                             readonly property real shownTo: Math.min(clip.width, strip.width - clip.x)
-                            readonly property bool wanted: !clip.callout && clip.modelData.video === true && row.modelData.kind === "video" && clip.modelData.path !== ""
+                            readonly property bool wanted: !clip.callout && !row.collapsed && clip.modelData.video === true && row.modelData.kind === "video" && clip.modelData.path !== ""
                                                            && clip.width >= tile && shownTo > shownFrom
                             readonly property int first: Math.floor(shownFrom / tile)
                             // For the delegates, where `clip` is an Image's own property.
@@ -749,7 +960,7 @@ Rectangle {
                             objectName: "clipWaveform"
                             readonly property real shownFrom: Math.max(0, strip.header - clip.x)
                             readonly property real shownTo: Math.min(clip.width, strip.width - clip.x)
-                            readonly property bool wanted: !clip.callout && clip.modelData.audio === true && shownTo - shownFrom > 2
+                            readonly property bool wanted: !clip.callout && !row.collapsed && clip.modelData.audio === true && shownTo - shownFrom > 2
                             readonly property var peaks: {
                                 strip.project.waveformVersion // asks again when a waveform is ready
                                 if (!wanted) return []
@@ -786,22 +997,40 @@ Rectangle {
                             }
                         }
 
+                        // A group: a line along the top for each track it holds, as if they were stacked inside.
+                        Column {
+                            visible: clip.groupClip && !row.collapsed
+                            x: 4
+                            y: 3
+                            spacing: 2
+                            Repeater {
+                                model: clip.groupClip ? Math.min(4, clip.modelData.groupTracks || 0) : 0
+                                delegate: Rectangle {
+                                    width: Math.max(0, clip.width - 8)
+                                    height: 1
+                                    color: "#6ee7a0"
+                                    opacity: 0.55
+                                }
+                            }
+                        }
                         Label {
                             anchors.fill: parent
                             anchors.rightMargin: 6
+                            visible: !row.collapsed
                             verticalAlignment: Text.AlignVCenter
                             elide: Text.ElideRight
                             color: "#f4f4f5"
                             font.pixelSize: 11
                             anchors.leftMargin: pinMark.visible ? 20 : 6
-                            text: clip.modelData.freeze ? qsTr("Freeze: %1").arg(clip.modelData.name)
+                            text: clip.groupClip ? "▣ " + qsTr("%1 · %n track(s)", "", clip.modelData.groupTracks || 0).arg(clip.modelData.name)
+                                  : clip.modelData.freeze ? qsTr("Freeze: %1").arg(clip.modelData.name)
                                   : (clip.modelData.speed || 1) !== 1 ? clip.modelData.name + "  " + (clip.modelData.speed * 100).toFixed(0) + "%" : clip.modelData.name
                         }
                         // Pinned to the timeline: it stays at its time. Right-click to unpin it.
                         IconImage {
                             id: pinMark
                             objectName: "pinMark"
-                            visible: clip.timePinned && clip.width > 30
+                            visible: clip.timePinned && clip.width > 30 && !row.collapsed
                             x: 4
                             anchors.verticalCenter: parent.verticalCenter
                             width: 12
@@ -820,6 +1049,8 @@ Rectangle {
                         TapHandler {
                             gesturePolicy: TapHandler.WithinBounds
                             onTapped: strip.selectedClip = clip.modelData.id
+                            // Double-click a group to open it and work inside it.
+                            onDoubleTapped: if (clip.groupClip) strip.openGroupClip(clip.modelData.id)
                         }
                         // Right-click selects the clip and opens its menu at the pointer.
                         TapHandler {
@@ -874,11 +1105,11 @@ Rectangle {
                                     const raw = Math.max(0, clip.modelData.start + translation.x / strip.pxPerSecond)
                                     clip.liveStart = Math.max(0, strip.snapMove(raw, clip.modelData.duration, clip.modelData.id))
                                     strip.followGesture(clip.modelData, clip.liveStart - clip.modelData.start, 0, 0)
-                                    const rowY = row.y + clip.height / 2 + translation.y + strip.rowsTop
+                                    const rowY = strip.rowY(row.index) + row.height / 2 + translation.y
                                     clip.trackOffset = strip.trackIndexAt(rowY) - row.index
                                     const to = row.index + clip.trackOffset
                                     strip.dropHint = strip.moveTarget(clip.modelData, row.index, to,
-                                                                      rowY - strip.rowsTop - to * strip.rowHeight, clip.liveStart)
+                                                                      rowY - strip.rowY(to), clip.liveStart)
                                 }
                             }
                         }
@@ -1173,6 +1404,7 @@ Rectangle {
                 }
             }
         }
+      }
     }
 
     // The links: a band of little squares in the gap between linked clips on rows next to each other, or a
@@ -1225,10 +1457,10 @@ Rectangle {
             height: strip.height
             visible: strip.project.tracks.length > 0 && x >= strip.header - 1 && x <= strip.width
 
-            Rectangle { y: strip.rulerHeight; width: 1; height: parent.height - y; color: "#38bdf8"; opacity: 0.4 }
+            Rectangle { y: strip.crumbHeight + strip.rulerHeight; width: 1; height: parent.height - y; color: "#38bdf8"; opacity: 0.4 }
             Rectangle {
                 id: flag
-                y: 1
+                y: strip.crumbHeight + 1
                 width: Math.min(flagLabel.implicitWidth, 110) + 8
                 height: strip.rulerHeight - 2
                 radius: 2
@@ -1295,6 +1527,22 @@ Rectangle {
             text: qsTr("Close gaps")
             objectName: "closeGaps"
             onTriggered: strip.runLater("track.close-gaps", { track: trackMenu.target.id })
+        }
+        MenuSeparator {}
+        MenuItem {
+            objectName: "collapseTrack"
+            text: trackMenu.target !== null && trackMenu.target.collapsed === true ? qsTr("Expand") : qsTr("Collapse")
+            onTriggered: strip.runLater("track.set", { track: trackMenu.target.id, collapsed: trackMenu.target.collapsed !== true })
+        }
+        MenuItem {
+            objectName: "collapseAll"
+            text: qsTr("Collapse all tracks")
+            onTriggered: strip.collapseAll(true)
+        }
+        MenuItem {
+            objectName: "expandAll"
+            text: qsTr("Expand all tracks")
+            onTriggered: strip.collapseAll(false)
         }
         MenuSeparator {}
         // The strip lists the tracks in order, the one drawn at the back at the top: up is toward the back.
@@ -1449,6 +1697,47 @@ Rectangle {
                 strip.runLater("clip.pin", { clip: id, timeline: pin })
             }
         }
+        MenuSeparator {}
+        // Groups: fold part of the timeline into one element, and work inside it.
+        MenuItem {
+            objectName: "clipOpenGroup"
+            readonly property bool fits: clipMenu.target !== null && clipMenu.target.plugin === "group"
+            text: qsTr("Open group")
+            visible: fits
+            height: visible ? implicitHeight : 0
+            onTriggered: strip.openGroupClip(clipMenu.target.id)
+        }
+        MenuItem {
+            objectName: "clipRenameGroup"
+            text: qsTr("Rename group…")
+            visible: clipMenu.target !== null && clipMenu.target.plugin === "group"
+            height: visible ? implicitHeight : 0
+            onTriggered: groupNamer.openFor(clipMenu.target)
+        }
+        KeyItem {
+            objectName: "clipUngroup"
+            text: qsTr("Ungroup"); keys: "Ctrl+Shift+G"
+            visible: clipMenu.target !== null && clipMenu.target.plugin === "group"
+            height: visible ? implicitHeight : 0
+            onTriggered: strip.ungroupClip(clipMenu.target.id)
+        }
+        KeyItem {
+            objectName: "clipGroup"
+            readonly property bool linked: clipMenu.target !== null && clipMenu.target.pinned === true
+            text: linked ? qsTr("Group with its linked clips") : qsTr("Group")
+            keys: strip.rangeIn >= 0 && strip.rangeOut > strip.rangeIn ? "" : "Ctrl+G"
+            visible: clipMenu.track !== null && ["video", "audio", "overlay"].indexOf(clipMenu.track.kind) >= 0
+                     && (clipMenu.target === null || clipMenu.target.plugin !== "group")
+            height: visible ? implicitHeight : 0
+            onTriggered: strip.groupClip(clipMenu.target.id)
+        }
+        KeyItem {
+            objectName: "clipGroupRange"
+            text: qsTr("Group the marked part (all tracks)"); keys: "Ctrl+G"
+            visible: strip.rangeIn >= 0 && strip.rangeOut > strip.rangeIn
+            height: visible ? implicitHeight : 0
+            onTriggered: strip.groupRange(strip.rangeIn, strip.rangeOut)
+        }
         MenuItem {
             objectName: "clipRemoveTransitions"
             text: qsTr("Remove transitions")
@@ -1518,7 +1807,7 @@ Rectangle {
             objectName: "transitionLink"
             x: strip.timeX(modelData.from)
             // Across the gap over the clip in front; a line up to the clip behind when tracks lie between.
-            y: strip.rowsTop + modelData.front * strip.rowHeight - 5
+            y: strip.rowY(modelData.front) - 5
             width: Math.max(4, (modelData.to - modelData.from) * strip.pxPerSecond)
             height: 10
             z: 2
@@ -1538,7 +1827,7 @@ Rectangle {
                 visible: link.modelData.front - link.modelData.back > 1
                 x: 1
                 width: 2
-                height: (link.modelData.front - link.modelData.back - 1) * strip.rowHeight + 2
+                height: strip.rowY(link.modelData.front) - strip.rowY(link.modelData.back + 1) + 2
                 y: -height
                 color: "#fbbf24"
             }
@@ -1571,6 +1860,12 @@ Rectangle {
             }
         }
         MenuItem {
+            text: qsTr("Group the marked part (all tracks)")
+            visible: strip.rangeIn >= 0 && strip.rangeOut > strip.rangeIn
+            height: visible ? implicitHeight : 0
+            onTriggered: strip.groupRange(strip.rangeIn, strip.rangeOut)
+        }
+        MenuItem {
             text: qsTr("Close gaps on this track")
             enabled: spaceMenu.track !== null && spaceMenu.track.kind !== "composite"
             onTriggered: strip.runLater("track.close-gaps", { track: spaceMenu.track.id })
@@ -1601,7 +1896,7 @@ Rectangle {
             markerId = m.id
             markerName.text = m.label
             x = Math.max(0, Math.min(strip.width - width, strip.timeX(m.at)))
-            y = strip.rulerHeight
+            y = strip.crumbHeight + strip.rulerHeight
             open()
             markerName.selectAll()
             markerName.forceActiveFocus()
@@ -1634,9 +1929,9 @@ Rectangle {
         Rectangle {
             visible: parent.h.ok && parent.h.track >= 0 && parent.h.clip === ""
             x: strip.header
-            y: strip.rowsTop + parent.h.track * strip.rowHeight
+            y: strip.rowY(parent.h.track)
             width: strip.width - strip.header
-            height: strip.rowHeight
+            height: strip.rowH(parent.h.track)
             color: parent.h.layer === true ? "#22fb7aa5" : "#2238bdf8"
             border.color: parent.h.layer === true ? "#fb7aa5" : "#38bdf8"
             HintLabel {
@@ -1651,7 +1946,7 @@ Rectangle {
             objectName: "newTrackLine"
             visible: parent.h.ok && parent.h.newTrackAt >= 0
             width: strip.width
-            y: strip.rowsTop + parent.h.newTrackAt * strip.rowHeight - 2
+            y: strip.rowY(parent.h.newTrackAt) - 2
             height: 4
             radius: 2
             color: parent.h.layer === true ? "#fb7aa5" : "#38bdf8"
@@ -1675,7 +1970,7 @@ Rectangle {
             objectName: "attachHint"
             visible: parent.h.ok && parent.h.attach === true
             x: strip.timeX(parent.h.at)
-            y: strip.rowsTop + parent.h.track * strip.rowHeight + 2
+            y: strip.rowY(parent.h.track) + 2
             width: Math.max(6, (parent.h.length || 0) * strip.pxPerSecond)
             height: 10
             radius: 3
@@ -1693,7 +1988,7 @@ Rectangle {
             visible: parent.h.ok && parent.h.overlap === true
             readonly property var h: parent.h
             x: strip.timeX(h.hintFrom || 0)
-            y: strip.rowsTop + (h.track || 0) * strip.rowHeight - 6
+            y: strip.rowY(h.track || 0) - 6
             width: Math.max(6, ((h.hintTo || 0) - (h.hintFrom || 0)) * strip.pxPerSecond)
             height: 12
             Checker {
@@ -1719,9 +2014,9 @@ Rectangle {
             visible: parent.h.ok && parent.h.clip !== "" && parent.h.attach !== true && parent.h.overlap !== true
             readonly property real len: Math.min(parent.h.clipDuration / 2, 1)
             x: strip.timeX(parent.h.edge === "start" ? parent.h.clipStart : parent.h.clipStart + parent.h.clipDuration - len)
-            y: strip.rowsTop + parent.h.track * strip.rowHeight + 2
+            y: strip.rowY(parent.h.track) + 2
             width: Math.max(6, len * strip.pxPerSecond)
-            height: strip.rowHeight - 4
+            height: Math.max(4, strip.rowH(parent.h.track) - 4)
             radius: 4
             color: "#5538bdf8"
             border.color: "#38bdf8"
@@ -1732,20 +2027,211 @@ Rectangle {
     // Playhead.
     Rectangle {
         x: strip.timeX(strip.position) - 1
+        y: strip.crumbHeight
         width: 2
-        height: parent.height
+        height: parent.height - y
         z: 3
         color: "#f59e0b"
         visible: strip.project.tracks.length > 0 && x >= strip.header - 1
     }
 
-    Label {
-        anchors.left: parent.left
-        anchors.leftMargin: 6
-        y: 2
-        font.pixelSize: 10
-        color: "#8a8a90"
+    // The two zooms, over the track names: time (↔) and track height (↕). Click one to put it back to 1:1;
+    // the wheel over one zooms that way.
+    component ZoomChip: Rectangle {
+        id: chip
+        property string mark: ""
+        property string value: ""
+        property bool atOne: true
+        property string tip: ""
+        signal reset()
+        signal wheeled(real steps)
+        width: 56
+        height: 16
+        radius: 3
+        color: chipArea.containsMouse ? "#3f3f46" : "transparent"
+        border.color: atOne ? "transparent" : "#52525b"
+        Label {
+            anchors.centerIn: parent
+            font.pixelSize: 10
+            color: chip.atOne ? "#8a8a90" : "#e4e4e7"
+            text: chip.mark + " " + chip.value
+        }
+        MouseArea {
+            id: chipArea
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: chip.reset()
+            onWheel: wheel => chip.wheeled((wheel.angleDelta.y !== 0 ? wheel.angleDelta.y : wheel.angleDelta.x) / 120)
+            ToolTip.visible: containsMouse
+            ToolTip.delay: 400
+            ToolTip.text: chip.tip
+        }
+    }
+    Row {
+        objectName: "zoomChips"
+        x: 3
+        y: strip.crumbHeight + 1
+        z: 4
+        spacing: 2
         visible: strip.project.tracks.length > 0
-        text: strip.zoom > 1.001 ? qsTr("Zoom %1×").arg(strip.zoom.toFixed(1)) : qsTr("Fit")
+        ZoomChip {
+            objectName: "timeZoomChip"
+            mark: "↔"
+            atOne: strip.zoom <= 1.001
+            value: atOne ? "1:1" : strip.zoom.toFixed(strip.zoom < 10 ? 1 : 0) + "×"
+            tip: qsTr("Time zoom: Ctrl+wheel on the tracks, or = and -. Click for 1:1 (the whole timeline, 0)")
+            onReset: strip.zoomToFit()
+            onWheeled: steps => strip.zoomAt(Math.pow(1.2, steps), Math.max(strip.header, Math.min(strip.width, strip.timeX(strip.position))))
+        }
+        ZoomChip {
+            objectName: "heightZoomChip"
+            mark: "↕"
+            atOne: Math.abs(strip.rowScale - 1) < 0.01
+            value: atOne ? "1:1" : Math.round(strip.rowScale * 100) + "%"
+            tip: qsTr("Track height: Alt+wheel on the tracks, or Alt+= and Alt+-. Click for 1:1 (Alt+0)")
+            onReset: strip.resetHeight()
+            onWheeled: steps => strip.zoomRows(Math.pow(1.2, steps))
+        }
+    }
+
+    // While a group is open: the way back out (each name closes the groups inside it), and a note that only its
+    // tracks are shown.
+    Rectangle {
+        objectName: "groupCrumbs"
+        visible: strip.openGroup !== null
+        width: strip.width
+        height: strip.crumbHeight
+        z: 4
+        color: "#1d3a2a"
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: "#2b6e45" }
+        Row {
+            x: 6
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 4
+            Repeater {
+                model: strip.openGroups.length + 1
+                delegate: Row {
+                    id: crumb
+                    required property int index
+                    readonly property bool last: index === strip.openGroups.length
+                    spacing: 4
+                    Label {
+                        visible: crumb.index > 0
+                        text: "›"
+                        color: "#6ee7a0"
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Label {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: crumb.index === 0 ? qsTr("Timeline") : "▣ " + (strip.openGroups[crumb.index - 1] || { name: "" }).name
+                        font.bold: crumb.last
+                        font.underline: crumbArea.containsMouse && !crumb.last
+                        color: crumb.last ? "#f4f4f5" : "#a7f3c5"
+                        MouseArea {
+                            id: crumbArea
+                            anchors.fill: parent
+                            hoverEnabled: !crumb.last
+                            enabled: !crumb.last
+                            cursorShape: Qt.PointingHandCursor
+                            // Back out to this level: close the groups opened inside it.
+                            onClicked: {
+                                const close = strip.openGroups.length - crumb.index
+                                for (let i = 0; i < close; ++i) strip.closeGroup(false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Label {
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.right: closeGroupButton.left
+            anchors.rightMargin: 10
+            font.pixelSize: 10
+            color: "#a7f3c5"
+            text: qsTr("Inside a group: only its tracks are shown")
+        }
+        Button {
+            id: closeGroupButton
+            objectName: "closeGroupButton"
+            anchors.right: parent.right
+            anchors.rightMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            height: parent.height - 4
+            padding: 2
+            leftPadding: 8
+            rightPadding: 8
+            font.pixelSize: 11
+            text: qsTr("Close group")
+            onClicked: strip.closeGroup(false)
+            ToolTip.visible: hovered
+            ToolTip.text: qsTr("Fold these tracks back into the group (Ctrl+Shift+E)")
+        }
+    }
+
+    // The rows' scroll bar, when they are taller than the strip.
+    Rectangle {
+        objectName: "rowsScrollBar"
+        visible: strip.maxScrollY > 0
+        z: 4
+        x: strip.width - width - 1
+        y: strip.rowsTop
+        width: 6
+        height: strip.height - strip.rowsTop
+        radius: 3
+        color: "#22ffffff"
+        Rectangle {
+            readonly property real total: strip.maxScrollY + parent.height
+            width: parent.width
+            radius: 3
+            height: Math.max(16, parent.height * parent.height / Math.max(1, total))
+            y: (parent.height - height) * (strip.maxScrollY > 0 ? strip.scrollY / strip.maxScrollY : 0)
+            color: barArea.pressed || barArea.containsMouse ? "#a1a1aa" : "#71717a"
+            MouseArea {
+                id: barArea
+                anchors.fill: parent
+                anchors.margins: -3
+                hoverEnabled: true
+                property real pressY: 0
+                property real pressScroll: 0
+                onPressed: mouse => { pressY = mapToItem(strip, 0, mouse.y).y; pressScroll = strip.scrollY }
+                onPositionChanged: mouse => {
+                    if (!pressed) return
+                    const room = parent.parent.height - parent.height
+                    const dy = mapToItem(strip, 0, mouse.y).y - pressY
+                    strip.scrollY = strip.clampScrollY(pressScroll + (room > 0 ? dy / room * strip.maxScrollY : 0))
+                }
+            }
+        }
+    }
+
+    // Rename a group from its menu.
+    Popup {
+        id: groupNamer
+        objectName: "groupNamer"
+        property string clipId: ""
+        function openFor(c) {
+            clipId = c.id
+            groupName.text = c.name
+            x = Math.max(0, Math.min(strip.width - width, strip.timeX(c.start)))
+            y = strip.rowsTop
+            open()
+            groupName.selectAll()
+            groupName.forceActiveFocus()
+        }
+        padding: 4
+        TextField {
+            id: groupName
+            objectName: "groupName"
+            width: 200
+            placeholderText: qsTr("Group name")
+            ToolTip.visible: hovered
+            ToolTip.text: qsTr("The group's name, shown on it and on the way out of it. Enter keeps it")
+            onAccepted: {
+                strip.runLater("group.set", { clip: groupNamer.clipId, name: text })
+                groupNamer.close()
+            }
+            Keys.onEscapePressed: groupNamer.close()
+        }
     }
 }

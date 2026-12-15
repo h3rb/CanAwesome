@@ -1029,13 +1029,14 @@ QVariantList ProjectController::clips() const
 
 QVariantList ProjectController::clipsNow() const
 {
+    const core::Project& p = rendered();
     QVariantList out;
-    const auto transitions = core::clipTransitions(project_);
-    for (std::size_t t = 0; t < project_.tracks.size(); ++t) {
-        const auto& track = project_.tracks[t];
+    const auto transitions = core::clipTransitions(p);
+    for (std::size_t t = 0; t < p.tracks.size(); ++t) {
+        const auto& track = p.tracks[t];
         if (track.kind != "video") continue;
         for (const auto& c : track.clips) {
-            const core::Media* m = project_.findMedia(c.media);
+            const core::Media* m = p.findMedia(c.media);
             if (m == nullptr || !m->video) continue;
             QVariantMap clip{{QStringLiteral("id"), QString::fromStdString(c.id)},
                              {QStringLiteral("path"), QString::fromStdString(m->path)},
@@ -1095,11 +1096,12 @@ QVariantList ProjectController::sounds() const
 
 QVariantList ProjectController::soundsNow() const
 {
+    const core::Project& p = rendered();
     QVariantList out;
-    for (const auto& track : project_.tracks) {
+    for (const auto& track : p.tracks) {
         for (const auto& c : track.clips) {
             if (!c.plugin.empty() || c.freeze) continue; // a freeze frame is silent
-            const core::Media* m = project_.findMedia(c.media);
+            const core::Media* m = p.findMedia(c.media);
             if (m == nullptr) continue;
             // Projects saved before the probe looked for sound say audio: false, so every file is offered;
             // the mixer leaves out files with no sound.
@@ -1130,8 +1132,9 @@ QVariantList ProjectController::zooms() const
 
 QVariantList ProjectController::zoomsNow() const
 {
+    const core::Project& p = rendered();
     QVariantList out;
-    for (const auto& track : project_.tracks) {
+    for (const auto& track : p.tracks) {
         if (track.kind != "zoom") continue;
         for (const auto& c : track.clips) {
             if (c.plugin != "zoom") continue;
@@ -1157,12 +1160,13 @@ QVariantList ProjectController::cursors() const
 
 QVariantList ProjectController::cursorsNow() const
 {
+    const core::Project& p = rendered();
     QVariantList out;
-    for (std::size_t t = 0; t < project_.tracks.size(); ++t) {
-        const auto& track = project_.tracks[t];
+    for (std::size_t t = 0; t < p.tracks.size(); ++t) {
+        const auto& track = p.tracks[t];
         if (track.kind != "video") continue;
         for (const auto& c : track.clips) {
-            const core::Media* m = project_.findMedia(c.media);
+            const core::Media* m = p.findMedia(c.media);
             if (m == nullptr || !m->video) continue;
             const QString log = inputLogFor(QString::fromStdString(m->path));
             if (!QFileInfo::exists(log)) continue;
@@ -1292,8 +1296,9 @@ QVariantList ProjectController::captions() const
 
 QVariantList ProjectController::captionsNow() const
 {
+    const core::Project& p = rendered();
     QVariantList out;
-    for (const auto& track : project_.tracks) {
+    for (const auto& track : p.tracks) {
         if (track.kind != "caption") continue;
         for (const auto& c : track.clips) {
             if (c.plugin != "caption") continue;
@@ -1323,9 +1328,10 @@ QVariantList ProjectController::filters() const
 
 QVariantList ProjectController::filtersNow() const
 {
+    const core::Project& p = rendered();
     QVariantList out;
-    for (std::size_t t = 0; t < project_.tracks.size(); ++t) {
-        const auto& track = project_.tracks[t];
+    for (std::size_t t = 0; t < p.tracks.size(); ++t) {
+        const auto& track = p.tracks[t];
         if (track.kind != "filter") continue;
         for (const auto& c : track.clips) {
             if (c.plugin != "filter") continue;
@@ -1521,9 +1527,10 @@ QVariantList ProjectController::overlays() const
 
 QVariantList ProjectController::overlaysNow() const
 {
+    const core::Project& p = rendered();
     QVariantList out;
-    for (std::size_t ti = 0; ti < project_.tracks.size(); ++ti) {
-        const auto& track = project_.tracks[ti];
+    for (std::size_t ti = 0; ti < p.tracks.size(); ++ti) {
+        const auto& track = p.tracks[ti];
         if (track.kind != "overlay") continue;
         for (const auto& c : track.clips) {
             if (c.plugin.empty()) continue;
@@ -1574,6 +1581,7 @@ QVariantList ProjectController::tracksNow() const
                                                                   : c.plugin == "keys" ? QString::fromStdString(c.params.value("keys", std::string()))
                                                                   : c.plugin == "model" ? tr("3D model: %1").arg(QFileInfo(QString::fromStdString(c.params.value("model", std::string()))).fileName())
                                                                   : c.plugin == "template" ? tr("Template: %1").arg(QString::fromStdString(c.params.value("layout", std::string())))
+                                                                  : c.plugin == core::kGroupPlugin ? QString::fromStdString(c.params.value("name", tr("Group").toStdString()))
                                                                   : !c.plugin.empty()
                                                                   ? QStringLiteral("\u201c%1\u201d").arg(QString::fromStdString(c.params.value("text", std::string())))
                                                                   : m != nullptr ? QFileInfo(QString::fromStdString(m->path)).fileName() : QString()},
@@ -1600,6 +1608,9 @@ QVariantList ProjectController::tracksNow() const
                                      {QStringLiteral("linked"), c.linked()},
                                      {QStringLiteral("timePinned"), c.timePinned},
                                      {QStringLiteral("canvasPinned"), c.canvasPinned},
+                                     // A group: how many tracks it holds.
+                                     {QStringLiteral("groupTracks"), c.plugin == core::kGroupPlugin && c.params.contains("tracks")
+                                                                         ? static_cast<int>(c.params["tracks"].size()) : 0},
                                      {QStringLiteral("keyframes"), keyframeList(c)},
                                      {QStringLiteral("attached"), attachedList(c)},
                                      {QStringLiteral("transitionIn"), transitionMap(c, "transition")},
@@ -1611,7 +1622,27 @@ QVariantList ProjectController::tracksNow() const
                                {QStringLiteral("whole"), track.whole},
                                {QStringLiteral("hidden"), track.hidden},
                                {QStringLiteral("muted"), track.muted},
+                               {QStringLiteral("collapsed"), track.collapsed},
                                {QStringLiteral("clips"), clips}});
+    }
+    return out;
+}
+
+QVariantList ProjectController::openGroups() const
+{
+    QVariantList out;
+    if (!project_.openGroups.is_array()) return out;
+    for (const core::Json& e : project_.openGroups) {
+        QStringList ids;
+        for (const core::Json& id : e.value("tracks", core::Json::array()))
+            if (id.is_string()) ids << QString::fromStdString(id.get<std::string>());
+        const core::Json clip = e.value("clip", core::Json::object());
+        const core::Json params = clip.value("params", core::Json::object());
+        out.append(QVariantMap{{QStringLiteral("clip"), QString::fromStdString(clip.value("id", std::string()))},
+                               {QStringLiteral("name"), QString::fromStdString(params.value("name", tr("Group").toStdString()))},
+                               {QStringLiteral("start"), clip.contains("start") ? clip["start"].get<double>() : 0.0},
+                               {QStringLiteral("duration"), clip.contains("duration") ? clip["duration"].get<double>() : 0.0},
+                               {QStringLiteral("tracks"), ids}});
     }
     return out;
 }
@@ -1688,7 +1719,7 @@ QVariantList ProjectController::mediaFiles() const
     const QHash<QString, MediaLink> links = mediaLinks();
     for (const auto& m : project_.media) {
         int uses = 0;
-        for (const auto& t : project_.tracks)
+        for (const auto& t : rendered().tracks) // clips in groups count
             for (const auto& c : t.clips) {
                 if (c.media == m.id) ++uses;
                 // A font or a model is used by the clips that name its file.

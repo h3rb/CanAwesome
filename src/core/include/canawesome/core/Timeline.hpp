@@ -102,11 +102,24 @@ struct Track {
     std::string name;
     bool hidden = false; // its pictures, callouts, captions or zooms are left out of the preview and the export
     bool muted = false;  // its clips' sound is left out
+    bool collapsed = false; // drawn as a thin strip on the timeline; nothing else changes
     // A filter track for the whole picture: the one filters go on when none is named. It stays over every track
     // that makes the picture (new tracks go in under it), so its filters change everything. Saved only when on.
     bool whole = false;
     std::vector<Clip> clips;
 };
+
+// A group: a part of the timeline folded into one element. It is a clip with plugin "group" on a video, audio or
+// overlay track, and it holds tracks of its own (params.tracks, in the project file's form, their times counted
+// from the group's own 0; params.name names it). Like a media clip, its `in` is where in that content its start
+// is, so a trimmed or split group shows part of what it holds. group.open lays its tracks out on the timeline to
+// work inside it, group.close folds them back in, and group.ungroup lays them out for good.
+inline constexpr const char* kGroupPlugin = "group";
+// The kinds of track a group holds, and the kinds it can sit on.
+[[nodiscard]] inline bool groupTrackKind(const std::string& kind)
+{
+    return kind == "video" || kind == "audio" || kind == "overlay";
+}
 
 // A named point in time on the timeline ("Intro", "Demo"), to jump to and to export as chapters.
 struct Marker {
@@ -163,6 +176,10 @@ struct Project {
     // Saved with it; undo never takes entries back out (an undo is an entry of its own).
     Json history = Json::array();
     static constexpr std::size_t kMaxHistory = 5000;
+    // The groups open for editing, outermost first: [{clip (the group clip as it was, its tracks left out),
+    // track (the id of the track it was on), tracks (the ids of the tracks its content was laid out on)}].
+    // group.close folds the last one back. Saved only when one is open.
+    Json openGroups = Json::array();
 
     [[nodiscard]] Micros duration() const; // end of the last clip
     [[nodiscard]] const Media* findMedia(const std::string& id) const;
@@ -207,6 +224,16 @@ constexpr Micros kMinClip = 1000;
 // The slowest and fastest a media clip plays (clip.set-speed).
 constexpr double kMinSpeed = 0.25;
 constexpr double kMaxSpeed = 16.0;
+
+// Whether any track holds a group clip.
+[[nodiscard]] bool hasGroups(const Project& p);
+// The project as it plays: each group clip replaced by the part of its tracks it shows, laid out where it shows
+// them, in front of the track the group is on (and behind the next one). Hiding or muting that track hides or
+// mutes them. Groups in groups are laid out too. A clip id shown twice (two halves of a split group) gets a
+// suffix the second time. A project with no groups comes back as it is.
+[[nodiscard]] Project flattenGroups(const Project& p);
+// The tracks held by group clip `c` (empty for any other clip). Throws std::invalid_argument when malformed.
+[[nodiscard]] std::vector<Track> groupTracks(const Clip& c);
 
 // Registers the timeline commands on `bus`, all acting on `project` (which must outlive the bus):
 // media.add, track.add, clip.add, clip.move, clip.trim, clip.split, clip.delete, and the query project.get.

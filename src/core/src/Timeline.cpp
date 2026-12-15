@@ -18,7 +18,9 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <map>
+#include <set>
 #include <optional>
 #include <stdexcept>
 
@@ -77,7 +79,9 @@ void place(Track& t, Clip c)
     const bool zoom = c.plugin == "zoom";
     const bool caption = c.plugin == "caption";
     const bool filter = c.plugin == "filter";
-    const bool plugin = !c.plugin.empty() && !zoom && !caption && !filter;
+    const bool group = c.plugin == kGroupPlugin;
+    const bool plugin = !c.plugin.empty() && !zoom && !caption && !filter && !group;
+    if (group && !groupTrackKind(t.kind)) refuse("a group goes on a video, sound or callout track, not " + t.id);
     if (filter && t.kind != "filter") refuse("a filter goes on a filter track, not " + t.id);
     if (!filter && t.kind == "filter") refuse(t.id + " is a filter track: only filters go there");
     if (zoom && t.kind != "zoom") refuse("a zoom goes on the zoom track, not " + t.id);
@@ -85,7 +89,7 @@ void place(Track& t, Clip c)
     if (caption && t.kind != "caption") refuse("a caption goes on the caption track, not " + t.id);
     if (!caption && t.kind == "caption") refuse(t.id + " is the caption track: only captions go there");
     if (plugin && t.kind != "overlay") refuse("a " + c.plugin + " goes on an overlay track, not " + t.id);
-    if (!plugin && !zoom && !caption && !filter && t.kind == "overlay") refuse(t.id + " is an overlay track: only callouts go there");
+    if (!plugin && !zoom && !caption && !filter && !group && t.kind == "overlay") refuse(t.id + " is an overlay track: only callouts go there");
     if (t.kind == "composite") refuse(t.id + " is the composite divider: it holds no clips");
     for (const auto& other : t.clips) {
         if (other.id != c.id && c.start < other.end() && other.start < c.end()) {
@@ -378,6 +382,138 @@ struct Relinker {
     }
 };
 
+Json trackJson(const Track& t)
+{
+    Json clips = Json::array();
+    for (const auto& c : t.clips) clips.push_back(clipJson(c));
+    Json tj = {{"id", t.id}, {"kind", t.kind}, {"name", t.name}, {"clips", std::move(clips)}};
+    if (t.hidden) tj["hidden"] = true;
+    if (t.muted) tj["muted"] = true;
+    if (t.collapsed) tj["collapsed"] = true;
+    if (t.whole) tj["whole"] = true;
+    return tj;
+}
+
+// A track from trackJson's form: its clips placed in order, refusing overlaps. Media is not looked up.
+Track trackFromJson(const Json& tj)
+{
+    Track t;
+    t.id = tj.at("id").get<std::string>();
+    t.kind = tj.value("kind", std::string("video"));
+    t.name = tj.value("name", std::string());
+    t.hidden = tj.value("hidden", false);
+    t.muted = tj.value("muted", false);
+    t.collapsed = tj.value("collapsed", false);
+    t.whole = t.kind == "filter" && tj.value("whole", false);
+    for (const auto& c : tj.at("clips")) place(t, clipFromJson(c));
+    return t;
+}
+
+// Calls f on every clip of `tracks`, and on every clip inside the groups among them.
+template <typename F>
+void forEachClipDeep(const std::vector<Track>& tracks, F&& f, int depth = 0)
+{
+    for (const auto& t : tracks) {
+        for (const auto& c : t.clips) {
+            f(c);
+            if (c.plugin == kGroupPlugin && depth < 32) forEachClipDeep(groupTracks(c), f, depth + 1);
+        }
+    }
+}
+
+// `c` cut to the part of it from `from` to `to` on the timeline. False when less than 1 ms is left.
+bool cutTo(Clip& c, Micros from, Micros to)
+{
+    if (c.end() <= from || c.start >= to) return false;
+    if (c.start < from) {
+        const Micros shift = from - c.start;
+        c.in += c.plugin.empty() ? c.sourceSpan(shift) : shift;
+        c.start = from;
+        c.duration -= shift;
+        c.fadeIn = 0;
+        if (c.params.is_object()) c.params.erase("transition");
+    }
+    if (c.end() > to) {
+        c.duration = to - c.start;
+        c.fadeOut = 0;
+        if (c.params.is_object()) c.params.erase("transitionOut");
+    }
+    return c.duration >= kMinClip;
+}
+
+// The part of group `g`'s tracks it shows, at the times it shows them on the timeline.
+std::vector<Track> laidOut(const Clip& g)
+{
+    std::vector<Track> tracks = groupTracks(g);
+    for (Track& t : tracks) {
+        std::vector<Clip> kept;
+        for (Clip& c : t.clips) {
+            if (!cutTo(c, g.in, g.in + g.duration)) continue;
+            c.start += g.start - g.in;
+            kept.push_back(std::move(c));
+        }
+        t.clips = std::move(kept);
+    }
+    return tracks;
+}
+
+// New ids for everything inside group clip `c` (a copy of a group), so no two clips in the project share one.
+void renewGroupIds(Project& p, Clip& c)
+{
+    if (c.plugin != kGroupPlugin || !c.params.is_object() || !c.params.contains("tracks")) return;
+    for (Json& tj : c.params["tracks"]) {
+        tj["id"] = newId(p, 't');
+        for (Json& cj : tj["clips"]) {
+            cj["id"] = newId(p, 'c');
+            if (cj.value("plugin", std::string()) == kGroupPlugin) {
+                Clip inner = clipFromJson(cj);
+                renewGroupIds(p, inner);
+                cj["params"] = inner.params;
+            }
+        }
+    }
+}
+
+// The ids of every clip in the project, those in groups included.
+std::set<std::string> clipIds(const Project& p)
+{
+    std::set<std::string> ids;
+    forEachClipDeep(p.tracks, [&](const Clip& c) { ids.insert(c.id); });
+    return ids;
+}
+
+std::vector<Track> flattenTracks(std::vector<Track> tracks, int depth)
+{
+    std::vector<Track> out;
+    for (Track& t : tracks) {
+        std::vector<Track> extra;
+        std::vector<Clip> kept;
+        for (Clip& c : t.clips) {
+            if (c.plugin != kGroupPlugin) {
+                kept.push_back(std::move(c));
+                continue;
+            }
+            if (depth >= 32) continue;
+            std::vector<Track> inner;
+            try {
+                inner = flattenTracks(laidOut(c), depth + 1);
+            } catch (const std::exception&) {
+                continue; // a malformed group plays as nothing
+            }
+            for (Track& it : inner) {
+                it.id = t.id + "/" + c.id + "/" + it.id;
+                it.hidden = it.hidden || t.hidden;
+                it.muted = it.muted || t.muted;
+                extra.push_back(std::move(it));
+            }
+        }
+        t.clips = std::move(kept);
+        out.push_back(std::move(t));
+        for (Track& e : extra) out.push_back(std::move(e));
+    }
+    return out;
+}
+
 
 // Puts a new track on top of the tracks that make the picture: under the tracks kept on top (Project::pictureTop),
 // or, for a zoom or caption track, on top of all of them; before the composite divider, if there is one.
@@ -640,6 +776,67 @@ std::size_t Project::compositeIndex() const
     return tracks.size();
 }
 
+bool hasGroups(const Project& p)
+{
+    for (const auto& t : p.tracks)
+        for (const auto& c : t.clips)
+            if (c.plugin == kGroupPlugin) return true;
+    return false;
+}
+
+std::vector<Track> groupTracks(const Clip& c)
+{
+    std::vector<Track> out;
+    if (c.plugin != kGroupPlugin || !c.params.is_object() || !c.params.contains("tracks")) return out;
+    try {
+        for (const Json& tj : c.params.at("tracks")) {
+            Track t = trackFromJson(tj);
+            if (!groupTrackKind(t.kind)) throw std::invalid_argument("group " + c.id + " holds a " + t.kind + " track");
+            out.push_back(std::move(t));
+        }
+    } catch (const std::invalid_argument&) {
+        throw;
+    } catch (const std::exception& e) {
+        throw std::invalid_argument("group " + c.id + " is malformed: " + e.what());
+    }
+    return out;
+}
+
+Project flattenGroups(const Project& p)
+{
+    if (!hasGroups(p)) return p;
+    Project out;
+    out.media = p.media;
+    out.nextId = p.nextId;
+    out.look = p.look;
+    out.markers = p.markers;
+    out.canvas = p.canvas;
+    // The tracks a group lays out go in between: every picture keeps the place its own track gives it.
+    std::vector<Track> tracks = p.tracks;
+    {
+        Project slots;
+        slots.tracks = std::move(tracks);
+        freezeSlots(slots);
+        tracks = std::move(slots.tracks);
+    }
+    out.tracks = flattenTracks(std::move(tracks), 0);
+    // A split group shows its clips twice: the second showing gets an id of its own.
+    std::set<std::string> seen;
+    for (Track& t : out.tracks) {
+        for (Clip& c : t.clips) {
+            if (seen.insert(c.id).second) continue;
+            for (int n = 2;; ++n) {
+                const std::string id = c.id + "~" + std::to_string(n);
+                if (seen.insert(id).second) {
+                    c.id = id;
+                    break;
+                }
+            }
+        }
+    }
+    return out;
+}
+
 std::size_t Project::pictureTop() const
 {
     // Zoom and caption tracks are not pictures: they stay on top only with a whole-picture filter track there.
@@ -725,16 +922,9 @@ Json Project::toJson() const
         if (m.linkOffset != 0) mj["linkOffset"] = toSeconds(m.linkOffset);
         j["media"].push_back(std::move(mj));
     }
-    for (const auto& t : tracks) {
-        Json clips = Json::array();
-        for (const auto& c : t.clips) clips.push_back(clipJson(c));
-        Json tj = {{"id", t.id}, {"kind", t.kind}, {"name", t.name}, {"clips", std::move(clips)}};
-        if (t.hidden) tj["hidden"] = true;
-        if (t.muted) tj["muted"] = true;
-        if (t.whole) tj["whole"] = true;
-        j["tracks"].push_back(std::move(tj));
-    }
+    for (const auto& t : tracks) j["tracks"].push_back(trackJson(t));
     if (!look.empty()) j["look"] = look;
+    if (openGroups.is_array() && !openGroups.empty()) j["openGroups"] = openGroups;
     if (editorWindow.is_object() && !editorWindow.empty()) j["editorWindow"] = editorWindow;
     if (teleprompter.is_object() && !teleprompter.empty()) j["teleprompter"] = teleprompter;
     if (!canvas.isDefault()) {
@@ -779,23 +969,14 @@ Project Project::fromJson(const Json& j)
                                m.value("speakersApart", false), m.value("link", std::string()),
                                m.contains("linkOffset") ? toMicros(m.at("linkOffset")) : Micros{0}});
         }
-        for (const auto& tj : j.at("tracks")) {
-            Track t;
-            t.id = tj.at("id").get<std::string>();
-            t.kind = tj.value("kind", std::string("video"));
-            t.name = tj.value("name", std::string());
-            t.hidden = tj.value("hidden", false);
-            t.muted = tj.value("muted", false);
-            t.whole = t.kind == "filter" && tj.value("whole", false);
-            for (const auto& c : tj.at("clips")) {
-                Clip clip = clipFromJson(c);
-                if (clip.plugin.empty() && p.findMedia(clip.media) == nullptr) {
-                    throw std::invalid_argument("clip " + clip.id + " uses unknown media " + clip.media);
-                }
-                place(t, std::move(clip));
+        for (const auto& tj : j.at("tracks")) p.tracks.push_back(trackFromJson(tj));
+        // Every clip's media, those in groups too (groupTracks throws on a malformed group).
+        forEachClipDeep(p.tracks, [&p](const Clip& clip) {
+            if (clip.plugin.empty() && p.findMedia(clip.media) == nullptr) {
+                throw std::invalid_argument("clip " + clip.id + " uses unknown media " + clip.media);
             }
-            p.tracks.push_back(std::move(t));
-        }
+        });
+        if (j.contains("openGroups") && j["openGroups"].is_array()) p.openGroups = j["openGroups"];
         // Projects from before whole-picture filter tracks: the filter track on top of the picture is one.
         if (std::none_of(p.tracks.begin(), p.tracks.end(), [](const Track& t) { return t.whole; })) {
             for (std::size_t i = p.compositeIndex(); i > 0; --i) {
@@ -936,14 +1117,12 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     if (a.contains("duration")) {
                         // The new file must hold every part of the old one that a clip shows.
                         const Micros duration = toMicros(a["duration"]);
-                        for (const auto& t : p.tracks) {
-                            for (const auto& c : t.clips) {
-                                if (c.media == id && c.sourceEnd() > duration) {
-                                    refuse("the file is " + std::to_string(toSeconds(duration)) + " s long, but clip " + c.id + " needs " +
-                                           std::to_string(toSeconds(c.sourceEnd())) + " s");
-                                }
+                        forEachClipDeep(p.tracks, [&](const Clip& c) {
+                            if (c.media == id && c.sourceEnd() > duration) {
+                                refuse("the file is " + std::to_string(toSeconds(duration)) + " s long, but clip " + c.id + " needs " +
+                                       std::to_string(toSeconds(c.sourceEnd())) + " s");
                             }
-                        }
+                        });
                         m->duration = duration;
                     }
                     m->path = a["path"].get<std::string>();
@@ -984,9 +1163,9 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     auto m = std::find_if(p.media.begin(), p.media.end(), [&](const Media& x) { return x.id == id; });
                     if (m == p.media.end()) refuse("no media " + id);
                     std::size_t uses = 0;
-                    for (const auto& t : p.tracks)
-                        for (const auto& c : t.clips)
-                            if (c.media == id) ++uses;
+                    forEachClipDeep(p.tracks, [&](const Clip& c) {
+                        if (c.media == id) ++uses;
+                    });
                     if (uses > 0) refuse(id + " is used by " + std::to_string(uses) + (uses == 1 ? " clip" : " clips"));
                     Json out{{"id", m->id}, {"path", m->path}};
                     p.media.erase(m);
@@ -1019,19 +1198,23 @@ void addTimelineCommands(CommandBus& bus, Project& p)
             });
 
     bus.add({"track.set", "Rename a track, hide it (its pictures, callouts, captions or zooms are left out of the preview and "
-                          "the export) or mute it (its sound is left out)",
+                          "the export), mute it (its sound is left out) or collapse it (drawn as a thin strip on the timeline)",
              schema(R"({"type":"object","properties":{"track":{"type":"string"},"name":{"type":"string"},
-                        "hidden":{"type":"boolean"},"muted":{"type":"boolean"}},"required":["track"],"additionalProperties":false})")},
+                        "hidden":{"type":"boolean"},"muted":{"type":"boolean"},"collapsed":{"type":"boolean"}},
+                        "required":["track"],"additionalProperties":false})")},
             [&p](const Json& a) {
                 CommandResult r = changing(p, [&] {
                     Track& t = trackById(p, a["track"].get<std::string>());
                     if (a.contains("name")) t.name = a["name"].get<std::string>();
                     if (a.contains("hidden")) t.hidden = a["hidden"].get<bool>();
                     if (a.contains("muted")) t.muted = a["muted"].get<bool>();
-                    return Json{{"id", t.id}, {"name", t.name}, {"hidden", t.hidden}, {"muted", t.muted}};
+                    if (a.contains("collapsed")) t.collapsed = a["collapsed"].get<bool>();
+                    return Json{{"id", t.id}, {"name", t.name}, {"hidden", t.hidden}, {"muted", t.muted}, {"collapsed", t.collapsed}};
                 });
-                r.label = a.contains("name") ? "Rename track" : a.contains("hidden") ? (a["hidden"].get<bool>() ? "Hide track" : "Show track")
-                                                                                  : (a.value("muted", false) ? "Mute track" : "Unmute track");
+                r.label = a.contains("name")        ? "Rename track"
+                          : a.contains("hidden")    ? (a["hidden"].get<bool>() ? "Hide track" : "Show track")
+                          : a.contains("collapsed") ? (a["collapsed"].get<bool>() ? "Collapse track" : "Expand track")
+                                                    : (a.value("muted", false) ? "Mute track" : "Unmute track");
                 return r;
             });
 
@@ -1191,6 +1374,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     Track& to = a.contains("track") ? trackById(p, a["track"].get<std::string>()) : *ref.track;
                     c.start = a.contains("start") ? toMicros(a["start"]) : c.end();
                     c.id = newId(p, 'c');
+                    renewGroupIds(p, c);
                     renewAttached(p, c);
                     c.link.clear(); // a copy is linked to nothing
                     c.unlinked = false;
@@ -1233,6 +1417,18 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     Track& to = trackById(p, a["track"].get<std::string>());
                     if (a.contains("start")) c.start = toMicros(a["start"]);
                     c.id = newId(p, 'c');
+                    if (c.plugin == kGroupPlugin) {
+                        std::vector<Track> inner;
+                        try {
+                            inner = groupTracks(c);
+                        } catch (const std::exception& e) {
+                            refuse(e.what());
+                        }
+                        forEachClipDeep(inner, [&](const Clip& x) {
+                            if (x.plugin.empty()) (void)mediaFor(p, x);
+                        });
+                        renewGroupIds(p, c);
+                    }
                     renewAttached(p, c);
                     c.link.clear(); // a pasted clip is linked to nothing
                     c.unlinked = false;
@@ -1316,6 +1512,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                         second.in = first.sourceAt(at);
                         second.duration = first.end() - at;
                         second.fadeIn = 0;
+                        renewGroupIds(p, second);
                         if (first.linked()) second.link = rightLink;
                         if (second.params.is_object()) second.params.erase("transition"); // it stays at the clip's start
                         divideAttached(first, &first, &second, at - first.start, at - first.start);
@@ -1498,6 +1695,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                                 if (hasLeft) {
                                     right.id = newId(p, 'c');
                                     right.link = relink(c.link);
+                                    renewGroupIds(p, right);
                                 }
                                 right.in = c.sourceAt(to);
                                 right.start = from;
@@ -1630,7 +1828,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     const std::string plugin = a["plugin"].get<std::string>();
                     if (plugin.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
                         refuse("a plugin name has only letters, digits, - and _");
-                    if (plugin == "zoom" || plugin == "caption" || plugin == "filter") refuse(plugin + " has its own commands");
+                    if (plugin == "zoom" || plugin == "caption" || plugin == "filter" || plugin == kGroupPlugin) refuse(plugin + " has its own commands");
                     Clip c;
                     c.plugin = plugin;
                     c.params = a.value("params", Json::object());
@@ -2559,6 +2757,284 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     p.markers.erase(p.markers.begin() + (&k - p.markers.data()));
                     return Json();
                 });
+            });
+
+    bus.add({"group.make",
+             "Fold a part of the timeline into one element, a group: the clips between from and to on `tracks` (default: every "
+             "video, sound and callout track with a clip there) go into it, split at from and to where they cross them. The group "
+             "sits on the first of those tracks where they were, spans what it holds, and plays as they did. Open it "
+             "(group.open) to work inside it; move, trim, split, copy or delete it as one clip",
+             schema(R"({"type":"object","properties":{"from":{"type":"number","minimum":0},"to":{"type":"number","minimum":0},
+                        "tracks":{"type":"array","items":{"type":"string"},"minItems":1},"name":{"type":"string","maxLength":200}},
+                        "required":["from","to"],"additionalProperties":false})")},
+            [&p](const Json& a) {
+                CommandResult r = changing(p, [&] {
+                    const Micros from = toMicros(a["from"]);
+                    const Micros to = toMicros(a["to"]);
+                    if (to - from < kMinClip) refuse("to must be after from");
+                    freezeSlots(p); // pictures stay where they are on the canvas, in the group and out of it
+                    std::vector<std::size_t> members;
+                    if (a.contains("tracks")) {
+                        for (const auto& id : a["tracks"]) {
+                            const std::string trackId = id.get<std::string>();
+                            const Track& t = trackById(p, trackId);
+                            if (!groupTrackKind(t.kind))
+                                refuse("a group holds video, sound and callout tracks: " + t.id + " is a " + t.kind + " track");
+                            members.push_back(static_cast<std::size_t>(&t - p.tracks.data()));
+                        }
+                    } else {
+                        for (std::size_t i = 0; i < p.compositeIndex(); ++i) {
+                            const Track& t = p.tracks[i];
+                            if (!groupTrackKind(t.kind)) continue;
+                            if (std::any_of(t.clips.begin(), t.clips.end(), [&](const Clip& c) { return c.start < to && from < c.end(); }))
+                                members.push_back(i);
+                        }
+                    }
+                    std::sort(members.begin(), members.end());
+                    members.erase(std::unique(members.begin(), members.end()), members.end());
+                    // Each clip that crosses from or to is split there; the parts in the group are pinned to each
+                    // other, and the parts after it too, as the parts before it still are.
+                    Relinker inside{p, {}};
+                    Relinker after{p, {}};
+                    std::vector<Track> content;
+                    std::vector<std::string> origins; // the track each held track came from
+                    Micros lo = to, hi = from;
+                    for (const std::size_t i : members) {
+                        Track& t = p.tracks[i];
+                        Track held;
+                        held.id = newId(p, 't');
+                        held.kind = t.kind;
+                        held.name = t.name;
+                        std::vector<Clip> kept;
+                        for (Clip& c : t.clips) {
+                            if (c.end() <= from || c.start >= to) {
+                                kept.push_back(std::move(c));
+                                continue;
+                            }
+                            Clip left = c, middle = c, right = c;
+                            const bool hasLeft = cutTo(left, c.start, from);
+                            const bool hasRight = cutTo(right, to, c.end());
+                            if (!cutTo(middle, from, to)) {
+                                // Less than 1 ms of it in the group: it stays out.
+                                kept.push_back(std::move(c));
+                                continue;
+                            }
+                            if (hasLeft) {
+                                middle.id = newId(p, 'c');
+                                middle.link = inside(c.link);
+                                kept.push_back(std::move(left));
+                            }
+                            if (hasRight) {
+                                right.id = newId(p, 'c');
+                                right.link = after(c.link);
+                                kept.push_back(std::move(right));
+                            }
+                            lo = std::min(lo, middle.start);
+                            hi = std::max(hi, middle.end());
+                            held.clips.push_back(std::move(middle));
+                        }
+                        t.clips = std::move(kept);
+                        std::sort(t.clips.begin(), t.clips.end(), [](const Clip& x, const Clip& y) { return x.start < y.start; });
+                        if (!held.clips.empty()) {
+                            content.push_back(std::move(held));
+                            origins.push_back(t.id);
+                        }
+                    }
+                    if (content.empty()) refuse("there are no clips between from and to to group");
+                    Clip g;
+                    g.id = newId(p, 'c');
+                    g.plugin = kGroupPlugin;
+                    int groups = 1;
+                    forEachClipDeep(p.tracks, [&](const Clip& c) { groups += c.plugin == kGroupPlugin ? 1 : 0; });
+                    groups += static_cast<int>(p.openGroups.size());
+                    const std::string name = a.value("name", std::string());
+                    g.params = Json{{"name", name.empty() ? "Group " + std::to_string(groups) : name}, {"tracks", Json::array()}};
+                    // Where each held track came from, so ungrouping can put its clips back there.
+                    for (std::size_t k = 0; k < content.size(); ++k) {
+                        for (Clip& c : content[k].clips) c.start -= lo;
+                        Json tj = trackJson(content[k]);
+                        tj["from"] = origins[k];
+                        g.params["tracks"].push_back(std::move(tj));
+                    }
+                    g.start = lo;
+                    g.duration = hi - lo;
+                    Track& host = p.tracks[members.front()];
+                    const std::string hostId = host.id;
+                    place(host, g);
+                    return Json{{"clip", g.id}, {"track", hostId}, {"name", g.params["name"]}, {"tracks", content.size()},
+                                {"start", toSeconds(g.start)}, {"duration", toSeconds(g.duration)}};
+                });
+                r.label = "Group";
+                return r;
+            });
+
+    bus.add({"group.set", "Rename a group",
+             schema(R"({"type":"object","properties":{"clip":{"type":"string"},"name":{"type":"string","maxLength":200}},
+                        "required":["clip","name"],"additionalProperties":false})")},
+            [&p](const Json& a) {
+                CommandResult r = changing(p, [&] {
+                    Clip& c = clipById(p, a["clip"].get<std::string>()).clip();
+                    if (c.plugin != kGroupPlugin) refuse(c.id + " is not a group");
+                    c.params["name"] = a["name"];
+                    return Json{{"clip", c.id}, {"name", c.params["name"]}};
+                });
+                r.label = "Rename group";
+                return r;
+            });
+
+    // Lays group `id`'s content out on tracks of its own just in front of the track it is on, and takes the group
+    // away. Returns the new tracks' ids; `fold` keeps what group.close needs to fold them back.
+    const auto unfold = [&p](const std::string& id, bool fold) {
+        const ClipRef ref = clipById(p, id);
+        if (ref.clip().plugin != kGroupPlugin) refuse(id + " is not a group");
+        const std::string hostId = ref.track->id;
+        std::vector<Track> laid;
+        Json raw;
+        try {
+            laid = laidOut(ref.clip());
+            raw = ref.clip().params["tracks"];
+        } catch (const std::exception& e) {
+            refuse(e.what());
+        }
+        Taken g = takeOut(p, id);
+        // Clips keep their ids unless the project has one already (the other half of a split group).
+        std::set<std::string> used = clipIds(p);
+        Json ids = Json::array();
+        Json origins = Json::array(); // where each laid-out track's clips came from, for ungrouping later
+        std::size_t at = static_cast<std::size_t>(g.track - p.tracks.data()) + 1;
+        for (std::size_t k = 0; k < laid.size(); ++k) {
+            Track& t = laid[k];
+            for (Clip& c : t.clips) {
+                if (!used.insert(c.id).second) {
+                    c.id = newId(p, 'c');
+                    used.insert(c.id);
+                }
+            }
+            // Ungrouping: back on the track it came from, when that is still there and has room.
+            if (!fold && k < raw.size() && raw[k].contains("from")) {
+                const std::string origin = raw[k]["from"].get<std::string>();
+                const auto o = std::find_if(p.tracks.begin(), p.tracks.end(), [&](const Track& x) { return x.id == origin; });
+                if (o != p.tracks.end() && o->kind == t.kind) {
+                    Track trial = *o;
+                    bool fits = true;
+                    try {
+                        for (const Clip& c : t.clips) place(trial, c);
+                    } catch (const std::exception&) {
+                        fits = false;
+                    }
+                    if (fits) {
+                        *o = std::move(trial);
+                        continue;
+                    }
+                }
+            }
+            t.id = newId(p, 't');
+            ids.push_back(t.id);
+            origins.push_back(k < raw.size() ? raw[k].value("from", std::string()) : std::string());
+            p.tracks.insert(p.tracks.begin() + static_cast<std::ptrdiff_t>(std::min(at, p.tracks.size())), std::move(t));
+            ++at;
+        }
+        if (fold) {
+            Json clip = clipJson(g.clip);
+            clip["params"].erase("tracks");
+            p.openGroups.push_back(Json{{"clip", std::move(clip)}, {"track", hostId}, {"tracks", ids}, {"from", origins}});
+        }
+        return Json{{"tracks", ids}, {"name", g.clip.params.value("name", std::string())}};
+    };
+
+    bus.add({"group.open",
+             "Open a group to work inside it: what it shows is laid out on tracks of its own, in front of the track it is on, "
+             "where it plays; the timeline shows just those tracks until group.close folds them back into the group. Its "
+             "parts trimmed or split away are left behind",
+             schema(R"({"type":"object","properties":{"clip":{"type":"string"}},"required":["clip"],"additionalProperties":false})")},
+            [&p, unfold](const Json& a) {
+                CommandResult r = changing(p, [&] {
+                    freezeSlots(p); // opened tracks go in between: pictures stay where they are
+                    return unfold(a["clip"].get<std::string>(), true);
+                });
+                r.label = "Open group";
+                return r;
+            });
+
+    bus.add({"group.ungroup",
+             "Take a group apart: what it shows goes back on the tracks it came from when they have room, else on tracks "
+             "of its own in front of the track the group is on",
+             schema(R"({"type":"object","properties":{"clip":{"type":"string"}},"required":["clip"],"additionalProperties":false})")},
+            [&p, unfold](const Json& a) {
+                CommandResult r = changing(p, [&] {
+                    freezeSlots(p);
+                    return unfold(a["clip"].get<std::string>(), false);
+                });
+                r.label = "Ungroup";
+                return r;
+            });
+
+    bus.add({"group.close",
+             "Fold the group opened last back into one element: the clips on its tracks become its content again, and it spans "
+             "them. A group left with no clips goes away",
+             schema(R"({"type":"object","additionalProperties":false})")},
+            [&p](const Json&) {
+                CommandResult r = changing(p, [&] {
+                    if (!p.openGroups.is_array() || p.openGroups.empty()) refuse("no group is open");
+                    freezeSlots(p);
+                    const Json e = p.openGroups.back();
+                    p.openGroups.erase(p.openGroups.size() - 1);
+                    Clip g = clipFromJson(e.at("clip"));
+                    std::vector<Track> content;
+                    std::vector<std::string> origins;
+                    std::size_t insertAt = p.compositeIndex();
+                    const Json& from = e.contains("from") && e["from"].is_array() ? e["from"] : Json::array();
+                    for (std::size_t k = 0; k < e.at("tracks").size(); ++k) {
+                        const std::string id = e["tracks"][k].get<std::string>();
+                        const auto it = std::find_if(p.tracks.begin(), p.tracks.end(), [&](const Track& x) { return x.id == id; });
+                        if (it == p.tracks.end()) continue; // deleted while open
+                        insertAt = std::min(insertAt, static_cast<std::size_t>(it - p.tracks.begin()));
+                        content.push_back(std::move(*it));
+                        origins.push_back(k < from.size() && from[k].is_string() ? from[k].get<std::string>() : std::string());
+                        p.tracks.erase(it);
+                    }
+                    Micros lo = std::numeric_limits<Micros>::max(), hi = 0;
+                    for (const Track& t : content)
+                        for (const Clip& c : t.clips) {
+                            lo = std::min(lo, c.start);
+                            hi = std::max(hi, c.end());
+                        }
+                    if (hi <= lo) return Json{{"clip", nullptr}, {"emptied", true}};
+                    g.params["tracks"] = Json::array();
+                    for (std::size_t k = 0; k < content.size(); ++k) {
+                        for (Clip& c : content[k].clips) c.start -= lo;
+                        Json tj = trackJson(content[k]);
+                        if (!origins[k].empty()) tj["from"] = origins[k];
+                        g.params["tracks"].push_back(std::move(tj));
+                    }
+                    g.start = lo;
+                    g.in = 0;
+                    g.duration = hi - lo;
+                    const std::string hostId = e.value("track", std::string());
+                    auto host = std::find_if(p.tracks.begin(), p.tracks.end(), [&](const Track& x) { return x.id == hostId; });
+                    bool placed = false;
+                    if (host != p.tracks.end()) {
+                        try {
+                            place(*host, g);
+                            placed = true;
+                        } catch (const std::exception&) {
+                            // It grew into the clips beside it: a track of its own, where its content was.
+                        }
+                    }
+                    std::string on = hostId;
+                    if (!placed) {
+                        Track t;
+                        t.id = newId(p, 't');
+                        t.kind = host != p.tracks.end() ? host->kind : "video";
+                        t.name = g.params.value("name", std::string("Group"));
+                        on = t.id;
+                        place(t, g);
+                        p.tracks.insert(p.tracks.begin() + static_cast<std::ptrdiff_t>(std::min(insertAt, p.compositeIndex())), std::move(t));
+                    }
+                    return Json{{"clip", g.id}, {"track", on}, {"start", toSeconds(g.start)}, {"duration", toSeconds(g.duration)}};
+                });
+                r.label = "Close group";
+                return r;
             });
 
     bus.add({"project.get", "Get the project", schema(R"({"type":"object","additionalProperties":false})"), false},
