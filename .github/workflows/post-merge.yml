@@ -1,0 +1,103 @@
+# SPDX-FileCopyrightText: 2026 Entergalactic LC
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Post-merge suite: the slower checks that pull requests skip, run once per merge to main.
+#  - Windows package: the real release build (FFmpeg, whisper, ONNX), its unit tests (the FFmpeg ones
+#    included: muxer repair, still images, replay), then smoke tests on the unzipped portable ZIP. The package
+#    is kept as the nightly build (docs/dev/standards.md, "Release channels").
+#  - Linux sanitizers: Clang debug with AddressSanitizer and UndefinedBehaviorSanitizer over the unit tests,
+#    built with the distribution's FFmpeg so the recorder's muxing code runs under them too.
+# A pull request that changes this workflow or the smoke script runs it, so the suite is tested before it lands.
+name: Post-merge
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/post-merge.yml
+      - scripts/ci-smoke-windows.ps1
+
+# Each merge gets its own run; none cancels another.
+concurrency:
+  group: post-merge-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  QT_VERSION: "6.12.1" # keep in step with ci.yml and release.yml
+
+jobs:
+  windows-package:
+    name: Windows package and smoke tests
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/install-qt
+        with: { version: "${{ env.QT_VERSION }}" }
+
+      - name: NSIS
+        run: choco install nsis --no-progress -y
+
+      - name: Build, unit tests and package
+        shell: pwsh
+        run: scripts/package-windows.ps1 -Channel github -VersionSuffix "-nightly" -NoTestCopy
+
+      - name: Smoke tests on the portable ZIP
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem build/windows-msvc-release/dist/*.zip | Select-Object -First 1
+          scripts/ci-smoke-windows.ps1 -Zip $zip.FullName -Work "$env:RUNNER_TEMP\smoke"
+
+      - name: Keep smoke logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-logs
+          path: ${{ runner.temp }}/smoke/logs
+          retention-days: 14
+
+      - name: Keep the nightly build
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-windows-${{ github.sha }}
+          path: build/windows-msvc-release/dist/*
+          retention-days: 30
+
+  linux-sanitizers:
+    name: Linux ASan and UBSan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1:detect_stack_use_after_return=1:check_initialization_order=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+      LSAN_OPTIONS: suppressions=${{ github.workspace }}/.github/lsan.supp
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build clang lld \
+            libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb-cursor0 libfontconfig1-dev \
+            libpipewire-0.3-dev libglib2.0-dev libwayland-dev libjpeg-turbo8-dev libva-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
+
+      - uses: ./.github/actions/install-qt
+        with: { version: "${{ env.QT_VERSION }}" }
+
+      - name: Configure
+        run: |
+          san="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+          cmake --preset linux-clang-debug -DCANAWESOME_WITH_FFMPEG=ON \
+            -DCMAKE_C_FLAGS="$san" -DCMAKE_CXX_FLAGS="$san" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build --preset linux-clang-debug
+
+      - name: Test
+        run: ctest --preset linux-clang-debug

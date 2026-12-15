@@ -7,9 +7,11 @@ on:
     branches: [main]
   pull_request:
 
+# A newer push to a pull request cancels its older run. On main every merge runs to the end, so no merged
+# commit goes untested when two land close together.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Pinned. Bump deliberately, in its own PR, to the newest Qt 6 release (decision 0004).

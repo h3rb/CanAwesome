@@ -1,0 +1,2 @@
+# LeakSanitizer suppressions for the post-merge sanitizer job. Only leaks inside third-party libraries
+# belong here, one `leak:<library or function>` per line with a comment saying why. Never suppress our code.

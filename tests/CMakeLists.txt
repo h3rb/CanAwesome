@@ -11,7 +11,7 @@ FetchContent_Declare(Catch2
 FetchContent_MakeAvailable(Catch2)
 
 add_executable(canawesome_tests core/BuildInfoTest.cpp core/CommandBusTest.cpp core/TimelineTest.cpp core/ZoomTest.cpp core/AutoZoomTest.cpp core/CursorTest.cpp core/CaptionsTest.cpp core/TranscribeTest.cpp core/JournalTest.cpp core/RpcTest.cpp core/McpTest.cpp capture/FrameStatsTest.cpp capture/DesktopRegionTest.cpp
-    media/AudioSyncTest.cpp media/FrameSourceTest.cpp media/LimiterTest.cpp media/AudioMixerTest.cpp media/DenoiserTest.cpp media/PaletteTest.cpp media/GifWriterTest.cpp plugins/PluginTest.cpp recorder/SessionTest.cpp)
+    media/AudioSyncTest.cpp media/FramePtsTest.cpp media/FrameSourceTest.cpp media/LimiterTest.cpp media/AudioMixerTest.cpp media/DenoiserTest.cpp media/PaletteTest.cpp media/GifWriterTest.cpp plugins/PluginTest.cpp recorder/SessionTest.cpp)
 target_link_libraries(canawesome_tests PRIVATE CanAwesome::core CanAwesome::capture CanAwesome::media CanAwesome::plugins CanAwesome::transcribe CanAwesome::recorder
     Catch2::Catch2WithMain)
 target_compile_definitions(canawesome_tests PRIVATE CANAWESOME_BUILTIN_PLUGINS="${CANAWESOME_BUILTIN_PLUGINS}")
