@@ -3,6 +3,7 @@
 import QtCore
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.impl
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import CanAwesome
@@ -41,6 +42,12 @@ ApplicationWindow {
         objectName: "project"
     }
 
+    // The history sidebar on the left of the picture stays open or shut between runs.
+    Settings {
+        id: historySettings
+        category: "history"
+        property bool open: false
+    }
     Settings {
         id: agentSettings
         category: "agent"
@@ -108,7 +115,7 @@ ApplicationWindow {
         case "ui.save-project-as": saveDialog.open(); break
         case "ui.add-media": addDialog.open(); break
         case "ui.export": if (project.duration > 0 && !exporter.exporting) exportOptions.open(); break
-        case "ui.history": historyDialog.open(); break
+        case "ui.history": historySettings.open = !historySettings.open; break
         case "ui.shortcuts": shortcutsDialog.open(); break
         case "ui.controls": controlsDialog.open(); break
         case "edit.undo": project.undo(); break
@@ -2059,9 +2066,11 @@ ApplicationWindow {
                         icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
                         display: Ui.display
                         text: qsTr("History")
-                        onClicked: historyDialog.open()
+                        checkable: true
+                        checked: historySettings.open
+                        onToggled: historySettings.open = checked
                         ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Everything done to this project, undos and redos included, newest first. Saved with the project")
+                        ToolTip.text: qsTr("The undo history, on the left of the picture: click a step to go back to it (Ctrl+H)")
                     }
                     ToolButton {
                         icon.source: Ui.icon("guides")
@@ -2271,6 +2280,22 @@ ApplicationWindow {
                 }
             }
 
+            // The picture, with the history sidebar on its far left when open.
+            // (The PreviewItem below keeps its old indentation, to keep this change small.)
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 0
+            HistoryPanel {
+                id: historyPanel
+                objectName: "historyPanel"
+                Layout.fillHeight: true
+                Layout.preferredWidth: implicitWidth
+                visible: historySettings.open
+                project: project
+                onCloseRequested: historySettings.open = false
+                onFullLogRequested: historyDialog.open()
+            }
             PreviewItem {
                 id: preview
                 objectName: "preview"
@@ -3277,6 +3302,7 @@ ApplicationWindow {
                         font.pixelSize: 18
                     }
                 }
+            }
             }
 
             // The inspector: the selected clip's settings, between the picture and the timeline, so the eye stays
@@ -4502,11 +4528,12 @@ ApplicationWindow {
     Shortcut { enabled: window.actionAllowed("add.zoom"); sequences: window.keysOf("add.zoom"); onActivated: window.runAction("add.zoom") }
     Shortcut { enabled: window.actionAllowed("add.caption"); sequences: window.keysOf("add.caption"); onActivated: window.runAction("add.caption") }
 
-    // The project's history log (ProjectController.history), newest first, with Undo and Redo at hand.
+    // The project's history log (ProjectController.history), newest first, with Undo and Redo at hand:
+    // every session's, saved with the project. Opened from the history sidebar.
     Dialog {
         id: historyDialog
         objectName: "historyDialog"
-        title: qsTr("History")
+        title: qsTr("History log")
         modal: false
         anchors.centerIn: parent
         width: Math.min(window.width - 80, 520)
@@ -4555,17 +4582,25 @@ ApplicationWindow {
                     Label {
                         text: {
                             const d = new Date(modelData.at)
-                            return isNaN(d.getTime()) ? modelData.at : d.toLocaleString(Qt.locale(), Locale.ShortFormat)
+                            return isNaN(d.getTime()) ? modelData.at : historyPanel.dayOf(d.getTime()) + "  " + historyPanel.timeOf(d.getTime())
                         }
                         opacity: 0.6
                         Layout.preferredWidth: 150
                     }
+                    IconImage {
+                        source: Ui.icon("agents")
+                        color: "#a78bfa"
+                        visible: modelData.agent === true
+                        Layout.preferredWidth: 14
+                        Layout.preferredHeight: 14
+                    }
                     Label {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
-                        color: modelData.kind === "undo" ? "#fca5a5" : modelData.kind === "redo" ? "#93c5fd" : palette.text
+                        color: modelData.kind === "undo" ? "#fca5a5" : modelData.kind === "redo" ? "#93c5fd" : modelData.kind === "commit" ? "#fcd34d" : palette.text
                         text: modelData.kind === "undo" ? qsTr("Undo: %1").arg(modelData.label)
-                              : modelData.kind === "redo" ? qsTr("Redo: %1").arg(modelData.label) : modelData.label
+                              : modelData.kind === "redo" ? qsTr("Redo: %1").arg(modelData.label)
+                              : modelData.kind === "commit" ? (modelData.label === "1" ? qsTr("Committed 1 undo") : qsTr("Committed %1 undos").arg(modelData.label)) : modelData.label
                     }
                 }
             }

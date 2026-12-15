@@ -165,6 +165,14 @@ ProjectController::Probe probeWithFfmpeg(const QString& path)
     return p;
 }
 
+// A command's summary can run on ("Change a clip's volume (1 as recorded...), its fade..."): its first phrase.
+std::string shortStepLabel(const std::string& label)
+{
+    std::string s = label.substr(0, std::min({label.find(" ("), label.find(": "), label.find(", "), label.find(". "), label.find("; ")}));
+    if (s.size() > 80) s = s.substr(0, 77) + "...";
+    return s;
+}
+
 } // namespace
 
 ProjectController::ProjectController(QObject* parent) : QObject(parent), prober_(probeWithFfmpeg)
@@ -174,6 +182,13 @@ ProjectController::ProjectController(QObject* parent) : QObject(parent), prober_
         // Any command may have changed the project. The lists go before the signal, because QML reads the
         // properties again before any slot connected to it runs.
         forgetLists();
+        if (name.empty()) {
+            // The bus's own: a trial begun, kept or dropped, or undone steps committed. Journalled, so a
+            // recovery replays them; a dropped trial puts the project back as it was.
+            if (!replaying_) journal_.append(kind, name, params);
+            if (kind != "trial") emit changed();
+            return;
+        }
         if (!bus_.undoable(name)) return; // queries and record.* change nothing in the project
         if (!replaying_) journal_.append(kind, name, params);
         modified_ = true;
@@ -181,10 +196,10 @@ ProjectController::ProjectController(QObject* parent) : QObject(parent), prober_
     });
     // Every undo step, undo and redo goes in the project's history log, saved with it.
     bus_.setStepObserver([this](const std::string& kind, const std::string& label) {
-        // A command's summary can run on ("Change a clip's volume (1 as recorded...), its fade..."): its first phrase.
-        std::string shortLabel = label.substr(0, std::min({label.find(" ("), label.find(": "), label.find(", "), label.find(". ")}));
-        if (shortLabel.size() > 80) shortLabel = shortLabel.substr(0, 77) + "...";
-        project_.history.push_back({{"at", QDateTime::currentDateTime().toString(Qt::ISODate).toStdString()}, {"kind", kind}, {"label", shortLabel}});
+        const std::string shortLabel = kind == "commit" ? label : shortStepLabel(label);
+        core::Json entry = {{"at", QDateTime::currentDateTime().toString(Qt::ISODate).toStdString()}, {"kind", kind}, {"label", shortLabel}};
+        if (bus_.source() == "agent") entry["agent"] = true;
+        project_.history.push_back(std::move(entry));
         if (project_.history.size() > core::Project::kMaxHistory)
             project_.history.erase(project_.history.begin(), project_.history.begin() + static_cast<std::ptrdiff_t>(project_.history.size() - core::Project::kMaxHistory));
         emit historyChanged();
@@ -2468,9 +2483,47 @@ QVariantList ProjectController::history() const
     for (auto it = project_.history.rbegin(); it != project_.history.rend(); ++it) {
         out.push_back(QVariantMap{{QStringLiteral("at"), QString::fromStdString(it->value("at", std::string()))},
                                   {QStringLiteral("kind"), QString::fromStdString(it->value("kind", std::string("do")))},
-                                  {QStringLiteral("label"), QString::fromStdString(it->value("label", std::string()))}});
+                                  {QStringLiteral("label"), QString::fromStdString(it->value("label", std::string()))},
+                                  {QStringLiteral("agent"), it->value("agent", false)}});
     }
     return out;
+}
+
+QVariantList ProjectController::steps() const
+{
+    QVariantList out;
+    for (const core::Json& st : bus_.steps()) {
+        out.push_back(QVariantMap{{QStringLiteral("label"), QString::fromStdString(shortStepLabel(st.value("label", std::string())))},
+                                  {QStringLiteral("at"), static_cast<double>(st.value("at", std::int64_t{0}))},
+                                  {QStringLiteral("agent"), st.value("agent", false)},
+                                  {QStringLiteral("done"), st.value("done", false)}});
+    }
+    return out;
+}
+
+void ProjectController::jumpTo(int kept)
+{
+    if (kept < 0) return;
+    try {
+        bus_.jumpTo(static_cast<std::size_t>(kept));
+        setError({});
+    } catch (const std::exception& e) {
+        setError(QString::fromUtf8(e.what()));
+    }
+    emit historyChanged();
+}
+
+int ProjectController::commitUndos()
+{
+    int n = 0;
+    try {
+        n = static_cast<int>(bus_.commitUndos());
+        setError({});
+    } catch (const std::exception& e) {
+        setError(QString::fromUtf8(e.what()));
+    }
+    emit historyChanged();
+    return n;
 }
 
 bool ProjectController::save(const QString& path)

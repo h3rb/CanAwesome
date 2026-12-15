@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "canawesome/core/Rpc.hpp"
 
+#include <cstdint>
 #include <exception>
 
 namespace canawesome::core::rpc {
@@ -51,6 +52,19 @@ std::optional<Json> handleOne(CommandBus& bus, const Json& req)
             const std::string label = bus.redoLabel();
             bus.redo();
             result = {{"redone", label}};
+        } else if (method == "history.list") {
+            const Json steps = bus.steps();
+            std::size_t kept = 0;
+            for (const Json& st : steps) kept += st.value("done", false) ? 1 : 0;
+            result = {{"kept", kept}, {"steps", steps}};
+        } else if (method == "history.jump") {
+            const auto k = params.find("kept");
+            if (k == params.end() || !k->is_number_integer() || k->get<std::int64_t>() < 0)
+                throw CommandError(CommandError::Code::InvalidParams, "params.kept: a whole number of steps to keep, 0 or more");
+            bus.jumpTo(k->get<std::size_t>());
+            result = {{"kept", bus.undoCount()}};
+        } else if (method == "history.commit") {
+            result = {{"committed", bus.commitUndos()}};
         } else {
             result = bus.execute(method, params);
         }

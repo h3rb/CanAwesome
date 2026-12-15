@@ -81,8 +81,12 @@ class ProjectController : public QObject {
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY changed)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
     Q_PROPERTY(QString undoText READ undoText NOTIFY changed)
-    // The project's saved history log, newest first: [{at (ISO time), kind ("do", "undo", "redo"), label}].
+    // The project's saved history log, newest first: [{at (ISO time), kind ("do", "undo", "redo", "commit"),
+    // label, agent}].
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
+    // This session's undo steps for the history sidebar, oldest first: [{label, at (ms since 1970), agent, done}].
+    // The done ones come first; the rest are undone and can come back (jumpTo) until committed (commitUndos).
+    Q_PROPERTY(QVariantList steps READ steps NOTIFY historyChanged)
     Q_PROPERTY(QString redoText READ redoText NOTIFY changed)
     Q_PROPERTY(bool modified READ modified NOTIFY changed)
     Q_PROPERTY(QString filePath READ filePath NOTIFY changed)
@@ -165,6 +169,7 @@ public:
     bool canRedo() const { return bus_.canRedo(); }
     QString undoText() const;
     QVariantList history() const;
+    QVariantList steps() const;
     QString redoText() const;
     bool modified() const { return modified_; }
     QString filePath() const { return filePath_; }
@@ -200,6 +205,14 @@ public:
     Q_INVOKABLE void beginUndoGroup(const QString& label) { bus_.beginGroup(label.toStdString()); }
     Q_INVOKABLE void endUndoGroup() { bus_.endGroup(); }
     Q_INVOKABLE int undoCount() const { return static_cast<int>(bus_.undoCount()); }
+    // A change tried before the person decides (the live preview of a drag over the picture): endTrial(false)
+    // takes it back as if never made, keeping the redo steps it would have cleared; endTrial(true) keeps it.
+    Q_INVOKABLE void beginTrial() { bus_.beginTrial(); }
+    Q_INVOKABLE void endTrial(bool keep) { bus_.endTrial(keep); }
+    // The history sidebar: undo or redo until `kept` steps are done (the clicked step is the last kept one),
+    // and forget the undone ones. commitUndos returns how many it forgot.
+    Q_INVOKABLE void jumpTo(int kept);
+    Q_INVOKABLE int commitUndos();
     Q_INVOKABLE void undo();
     // User shaders (the "shader" filter): "" when `code` compiles, else the compiler's messages.
     Q_INVOKABLE QString checkShader(const QString& code) const;

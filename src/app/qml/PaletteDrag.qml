@@ -28,8 +28,9 @@ Item {
     property string zone: ""             // sidebar, timeline, canvas, or "" (somewhere it cannot go)
     property bool valid: false
     property string reason: ""
-    // The live trial on the picture: the undo count before it (-1: none), and where it was put.
-    property int trialBase: -1
+    // A live trial on the picture is open (ProjectController.beginTrial): taken back without a trace
+    // in the history, or kept when let go.
+    property bool trying: false
     property point canvasAt: Qt.point(960, 540)
     signal placed(string clipId)
 
@@ -73,7 +74,7 @@ Item {
     function begin(p, scene) {
         payload = p
         zone = ""
-        trialBase = -1
+        trying = false
         move(scene)
     }
 
@@ -132,7 +133,8 @@ Item {
             }
             if (!valid) takeBackTrial()
             id = lastTrial
-            trialBase = -1 // kept
+            if (trying) project.endTrial(true) // kept: one step in the history
+            trying = false
         }
         finish()
         if (id !== "") placed(id)
@@ -172,17 +174,18 @@ Item {
 
     property string lastTrial: ""
     function tryOnCanvas() {
-        const before = project.undoCount()
+        takeBackTrial()
+        project.beginTrial()
+        trying = true
         const id = perform({ canvas: true, at: preview.position, x: canvasAt.x, y: canvasAt.y, track: -1, newTrackAt: -1, clip: "", edge: "start" })
-        if (project.undoCount() > before) trialBase = before
         lastTrial = id
         valid = id !== ""
         if (!valid) reason = project.error !== "" ? project.error : qsTr("Nothing here to put it on")
     }
     function takeBackTrial() {
-        if (trialBase < 0) return
-        for (let i = 0; i < 4 && project.undoCount() > trialBase; ++i) project.undo()
-        trialBase = -1
+        if (!trying) return
+        project.endTrial(false)
+        trying = false
         lastTrial = ""
     }
     // Moving on the picture tries again where the pointer is, a few times a second.
