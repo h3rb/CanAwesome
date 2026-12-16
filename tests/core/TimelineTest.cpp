@@ -626,6 +626,60 @@ TEST_CASE("a clip's volume and fades are undoable, survive splits and round-trip
     CHECK(p.tracks[0].clips[0].fadeIn == 0);
 }
 
+TEST_CASE("a clip's sound effects are saved, kept by a split, undoable and taken off the picture", "[core][timeline]")
+{
+    Project p;
+    CommandBus bus;
+    addTimelineCommands(bus, p);
+    const auto m = bus.execute("media.add", {{"path", "talk.mkv"}, {"duration", 10.0}, {"audio", true}})["id"].get<std::string>();
+    const auto t = bus.execute("track.add", {})["id"].get<std::string>();
+    const std::string c = bus.execute("clip.add", {{"track", t}, {"media", m}, {"start", 0.0}})["id"].get<std::string>();
+    CHECK(clipJsonHasNo(p.toJson(), "soundFx"));
+
+    // Added one at a time, each an undo step; params kept as numbers, anything else dropped.
+    bus.execute("clip.add-sound-fx", {{"clip", c}, {"effect", "reverb"}, {"params", {{"mix", 40}, {"room", "big"}}}});
+    const Json r = bus.execute("clip.add-sound-fx", {{"clip", c}, {"effect", "echo"}});
+    REQUIRE(r["soundFx"].size() == 2);
+    CHECK(r["soundFx"][0]["id"] == "reverb");
+    CHECK(r["soundFx"][0]["params"]["mix"] == 40.0);
+    CHECK(!r["soundFx"][0]["params"].contains("room"));
+    CHECK(r["soundFx"][1]["params"].empty());
+
+    // Set as a whole: reordered, one turned off.
+    bus.execute("clip.set-sound-fx", {{"clip", c}, {"effects", Json::array({{{"id", "echo"}}, {{"id", "reverb"}, {"params", {{"mix", 40}}}, {"off", true}}})}});
+    CHECK(p.tracks[0].clips[0].soundFx[0]["id"] == "echo");
+    CHECK(p.tracks[0].clips[0].soundFx[1]["off"] == true);
+    CHECK(!failure(bus, "clip.set-sound-fx", {{"clip", c}, {"effects", Json::array({{{"params", Json::object()}}})}}).empty());
+
+    const Json saved = p.toJson();
+    CHECK(Project::fromJson(saved).toJson() == saved);
+    CHECK(Project::fromJson(saved).tracks[0].clips[0].soundFx.size() == 2);
+
+    // Both halves of a split keep them.
+    bus.execute("clip.split", {{"clip", c}, {"at", 5.0}});
+    CHECK(p.tracks[0].clips[1].soundFx.size() == 2);
+    bus.undo();
+    bus.undo();
+    CHECK(p.tracks[0].clips[0].soundFx.size() == 2);
+    CHECK(p.tracks[0].clips[0].soundFx[0]["id"] == "reverb");
+    bus.execute("clip.set-sound-fx", {{"clip", c}, {"effects", Json::array()}});
+    CHECK(clipJsonHasNo(p.toJson(), "soundFx"));
+    bus.undo();
+
+    // Separating a video's sound takes its effects with it.
+    const auto v = bus.execute("media.add", {{"path", "screen.mkv"}, {"duration", 10.0}, {"audio", true}, {"video", true}})["id"].get<std::string>();
+    const auto vt = bus.execute("track.add", {{"kind", "video"}})["id"].get<std::string>();
+    const std::string vc = bus.execute("clip.add", {{"track", vt}, {"media", v}, {"start", 0.0}})["id"].get<std::string>();
+    bus.execute("clip.add-sound-fx", {{"clip", vc}, {"effect", "chorus"}});
+    const std::string sound = bus.execute("clip.separate-audio", {{"clip", vc}})["clip"].get<std::string>();
+    for (const Track& track : p.tracks) {
+        for (const Clip& k : track.clips) {
+            if (k.id == vc) CHECK(k.soundFx.empty());
+            if (k.id == sound) CHECK(k.soundFx.size() == 1);
+        }
+    }
+}
+
 TEST_CASE("a clip's noise removal is saved, kept by a split and undoable", "[core][timeline]")
 {
     Project p;

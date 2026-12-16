@@ -404,7 +404,7 @@ Rectangle {
     // Where something dragged to (x, y) would land. `need` is the track kind it goes on (video, audio, overlay,
     // filter), "zoom" or "caption" (their one track, made when needed), "template" (a track of its own at the
     // back), "composite" (the divider) or a clip: "clip:video" (motion), "clip:transition" (a transition: also
-    // where two video clips overlap) or "clip:text" (fonts). `length` (seconds) is how long it is, when known: a
+    // where two video clips overlap), "clip:text" (fonts) or "clip:sound" (a sound effect: a clip with sound). `length` (seconds) is how long it is, when known: a
     // clip that would overlap others goes on a track beside them. A filter let go on a video clip attaches to it.
     // Returns {ok, at (seconds), track (an existing track's index, or -1), newTrackAt (where a new track goes
     // in, or -1), clip, edge ("start" or "end": the clip's nearer half), clipStart, clipDuration, label (what
@@ -438,9 +438,11 @@ Rectangle {
                 return out
             }
         }
-        if (need === "clip:video" || need === "clip:text") {
+        if (need === "clip:video" || need === "clip:text" || need === "clip:sound") {
             const texts = ["title", "lower-third", "callout", "step"]
-            const fits = c => need === "clip:video" ? !c.plugin && row.kind === "video" : texts.indexOf(c.plugin) >= 0
+            const fits = c => need === "clip:video" ? !c.plugin && row.kind === "video"
+                            : need === "clip:sound" ? !c.plugin && !c.freeze && (row.kind === "audio" || (row.kind === "video" && c.audio === true && c.volume > 0))
+                            : texts.indexOf(c.plugin) >= 0
             const c = row === null ? undefined : row.clips.find(c => c.start <= at && at < c.start + c.duration && fits(c))
             if (c === undefined) {
                 out.ok = false
@@ -451,6 +453,7 @@ Rectangle {
             out.edge = at < c.start + c.duration / 2 ? "start" : "end"
             out.clipStart = c.start
             out.clipDuration = c.duration
+            if (need === "clip:sound") out.label = qsTr("Add to %1").arg(c.name || "")
             return out
         }
         if (need === "template") {

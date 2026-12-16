@@ -37,6 +37,12 @@ The **Effects** tab lists every effect by group. Pick one, set it, press **Previ
 
 Echo, Delay and Reverb can **Let it ring**, which makes the sound longer by its tail. Generators go in at the cursor, or replace the selection with sound as long as the selection.
 
+## Effects on timeline clips
+
+The same effects work on clips in the timeline, without opening the audio editor. In **Modifiers**, the **Sound** sections list them by group. Drag one onto a clip with sound, either an audio clip or a video clip that has sound, or double-click one to add it to the selected clip. Generators and effects that change the length (speed, tempo, shorten silences) are not in the list, because a timeline clip keeps its length.
+
+With the clip selected, **Effects…** under the timeline, next to the volume, opens the clip's effects. You can change their settings, turn one off without losing its settings, change their order, or remove them. Every change is one undo step. The effects run in order on the clip's whole sound, after noise removal, voice clarity and speed and before its volume and fades, both in the preview and in exports. When an effect such as reverb or echo has a tail, the tail stops at the end of the clip. After a change, a long clip takes a moment to render the first time it plays.
+
 ## Beats
 
 The **Beats** tab finds the tempo and every beat, in the selection or the whole sound. Beats show as amber lines.

@@ -62,6 +62,10 @@ struct Clip {
     double denoise = 0;
     // Voice clarity (rumble out, mud down, presence up): 0 off, up to 1. Saved only when on.
     double clarity = 0;
+    // Sound effects from the audio editor's list, run in order on the clip's whole sound (after noise removal,
+    // clarity and speed; before volume and fades): [{"id": "reverb", "params": {"mix": 30, ...}}, ...]. An
+    // effect left out of params takes its default; an unknown id is skipped. Saved only when there are some.
+    Json soundFx = Json::array();
     // Media clips: how fast the media plays, 2 being twice as fast (and half as long on the timeline).
     // Saved only when not 1.
     double speed = 1.0;

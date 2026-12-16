@@ -126,7 +126,11 @@ public:
     QVariantList onsets() const;
     double bpm() const { return beats_.bpm; }
 
-    QVariantList effects() const;
+    QVariantList effects() const { return effectList(false); }
+    // Every effect as QML reads it ({id, name, group, tip, generator, changesLength, source, params: [{id, name,
+    // unit, min, max, value, step, log, choices}]}). forClips: only those a timeline clip can use (no generators,
+    // none that change the length).
+    static QVariantList effectList(bool forClips);
     QVariantList formats() const;
     QString mediaFolder() const;
     QString error() const { return error_; }

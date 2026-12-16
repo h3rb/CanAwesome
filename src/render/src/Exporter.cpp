@@ -152,6 +152,7 @@ ExportResult exportWav(const std::vector<ExportClip>& clips, const ExportOptions
         m.denoise = c.denoise;
         m.speed = c.speed;
         m.skipSpeakers = c.skipSpeakers;
+        m.effects = c.soundFx;
         mixClips.push_back(std::move(m));
         ducked.push_back(c.duck);
     }
@@ -463,6 +464,7 @@ ExportResult exportTimeline(const std::vector<ExportClip>& clips, const ExportOp
         m.denoise = c.denoise;
         m.speed = c.speed;
         m.skipSpeakers = c.skipSpeakers;
+        m.effects = c.soundFx;
         mixClips.push_back(std::move(m));
     }
     if (audio != nullptr && options.loudness < 0) {

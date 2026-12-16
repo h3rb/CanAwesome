@@ -69,6 +69,14 @@ Rectangle {
                                   : qsTr("Drop on the start or the end of a video clip, or where two video clips overlap"),
                        items: catalog.filter(e => e.group === g).map(e => ({ kind: "transition", label: e.name, tip: e.tip, icon: entry ? "entrances" : "transitions", entry: e })) })
         }
+        // Sound effects for clips with sound, one section a group (Volume, Delay and space, EQ and filters, ...).
+        const fx = project.soundEffects
+        const fxGroups = []
+        for (const e of fx) if (fxGroups.indexOf(e.group) < 0) fxGroups.push(e.group)
+        for (const g of fxGroups)
+            out.push({ name: qsTr("Sound: %1").arg(g), icon: "waveform",
+                       tip: qsTr("Drop on a clip with sound, or double-click for the selected one. Its settings are under the timeline, by the volume"),
+                       items: fx.filter(e => e.group === g).map(e => ({ kind: "sound", label: e.name, tip: e.tip, icon: "waveform", effect: e.id })) })
         out.push({ name: qsTr("Templates"), icon: "templates", tip: qsTr("Several pictures in set places: the clips under the playhead fill them"),
                    items: project.templateLayouts.map(l => ({ kind: "template", label: l.name, tip: l.tip, icon: "templates", layout: l.layout })) })
         out.push({ name: qsTr("Zoom and motion"), icon: "motion", tip: qsTr("Zooms, and ready-made motion for a clip"),

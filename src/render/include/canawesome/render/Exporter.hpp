@@ -8,6 +8,7 @@
 #include "canawesome/core/Keyframes.hpp"
 #include "canawesome/core/Look.hpp"
 #include "canawesome/core/Zoom.hpp"
+#include "canawesome/media/AudioMixer.hpp"
 #include "canawesome/media/GifWriter.hpp"
 
 #include <atomic>
@@ -47,6 +48,7 @@ struct ExportClip {
     double denoise = 0; // noise removal, 0 off to 1
     double clarity = 0; // voice clarity, 0 off to 1
     bool skipSpeakers = false; // the file's speakers stream is on a track of its own (core::Media::speakersApart)
+    std::vector<media::MixEffect> soundFx = {}; // sound effects, in order (core::Clip::soundFx, those turned on)
     // A recording's cursor: its input log (empty: none), drawn over the clip as the style says.
     std::string cursorLog;
     core::CursorStyle cursor;

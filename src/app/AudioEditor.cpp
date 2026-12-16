@@ -139,10 +139,11 @@ QVariantList AudioEditor::onsets() const
     return out;
 }
 
-QVariantList AudioEditor::effects() const
+QVariantList AudioEditor::effectList(bool forClips)
 {
     QVariantList out;
     for (const media::FxInfo& fx : media::SoundFx::list()) {
+        if (forClips && (fx.generator || fx.changesLength)) continue;
         QVariantList params;
         for (const media::FxParam& p : fx.params) {
             QStringList choices;

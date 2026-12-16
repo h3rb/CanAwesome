@@ -7,11 +7,18 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace canawesome::media {
+
+// A sound effect from SoundFx (the audio editor's list) on a timeline clip. Params left out take their defaults.
+struct MixEffect {
+    std::string id;
+    std::map<std::string, double> params;
+};
 
 // One clip's sound on the timeline. Times in nanoseconds.
 struct MixClip {
@@ -27,6 +34,11 @@ struct MixClip {
     double speed = 1.0;          // 2 plays the file twice as fast
     bool keepPitch = true;       // at another speed, voices keep their pitch (false: higher or lower, like a tape)
     bool skipSpeakers = false;   // the file's speakers stream plays from a file of its own (AudioReader::open)
+    // Sound effects, in order, on the clip's whole sound after noise removal, clarity and speed, before volume
+    // and fades. A clip with effects is rendered whole when it is first heard (kept in a shared cache, so
+    // the next mixer of the same clip does not render it again). Generators, effects that change the length
+    // and unknown ids are skipped.
+    std::vector<MixEffect> effects = {};
 };
 
 // Mixes the timeline's sound: every clip's audio at its place, with its noise removed if asked, its volume
@@ -72,12 +84,20 @@ public:
     // The tick's samples at `sampleRate` (one channel), loudest about kClickGain.
     static std::vector<float> clickSound(int sampleRate);
 
+    // Clips rendered with their effects are kept, most recently used first, up to this many bytes in all.
+    static constexpr std::size_t kRenderCacheBytes = std::size_t{768} << 20;
+    // Forgets every rendered clip (tests).
+    static void clearRenderCache();
+    // How many renders were done (not found in the cache) since the program started (tests).
+    static int renderCount();
+
 private:
     struct Source;
     void open(Source& s);
     void seekSource(Source& s, std::int64_t timelineSample);
     void readSource(Source& s, float* out, int frames);
     void readFaster(Source& s, std::int64_t from, std::int64_t to); // speed != 1, into part_
+    void render(Source& s); // the clip's effects: its whole sound, into s.rendered
 
     int rate_;
     int channels_;
