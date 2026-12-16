@@ -3,6 +3,7 @@
 #include "AudioEditor.hpp"
 
 #include "canawesome/capture/Audio.hpp"
+#include "canawesome/capture/Camera.hpp"
 #include "canawesome/media/AudioOutput.hpp"
 #include "canawesome/media/SoundFile.hpp"
 #include "canawesome/media/SoundFx.hpp"
@@ -743,18 +744,52 @@ void AudioEditor::pollPlayback()
 
 // ---- Recording ----------------------------------------------------------------------------------------------
 
+QString AudioEditor::sourceKind(const QString& name, bool system, const QStringList& cameras)
+{
+    if (system) return QStringLiteral("speakers");
+    const QString n = name.toLower();
+    for (const QString& c : cameras) {
+        if (!c.trimmed().isEmpty() && n.contains(c.trimmed().toLower())) return QStringLiteral("webcam");
+    }
+    static const QRegularExpression webcam(QStringLiteral(R"(web\s*cam|camera|\bcam\b|brio|c9[23]\d|c270|lifecam|kiyo|facecam|streamcam|insta360|obsbot|elgato cam)"));
+    static const QRegularExpression mix(QStringLiteral(R"(stereo mix|what u hear|wave out|mix\b|monitor of|\.monitor$|loopback)"));
+    static const QRegularExpression input(QStringLiteral(R"(line|digital|s/?pdif|optical|aux|cable output|virtual|voicemeeter|vb-audio|blackhole|hdmi|capture card|elgato|interface|\bin\b)"));
+    static const QRegularExpression mic(QStringLiteral(R"(mic|headset|array|yeti|rode|shure|blue|podcast|lavalier)"));
+    if (webcam.match(n).hasMatch()) return QStringLiteral("webcam");
+    if (mix.match(n).hasMatch()) return QStringLiteral("mix");
+    if (mic.match(n).hasMatch() && !input.match(n).hasMatch()) return QStringLiteral("mic");
+    if (input.match(n).hasMatch()) return QStringLiteral("input");
+    return QStringLiteral("mic");
+}
+
 void AudioEditor::refreshSources()
 {
     sources_.clear();
+    QStringList cameras;
     try {
+        for (const capture::CameraInfo& c : capture::listCameras()) cameras << QString::fromStdString(c.name);
+    } catch (const std::exception&) {
+        // No camera list: names alone tell webcams apart.
+    }
+    static const QStringList order{QStringLiteral("speakers"), QStringLiteral("mix"), QStringLiteral("input"), QStringLiteral("mic"),
+                                   QStringLiteral("webcam")};
+    try {
+        std::vector<std::pair<int, QVariantMap>> found;
         for (const capture::AudioDeviceInfo& d : capture::listAudioDevices()) {
-            sources_.push_back(QVariantMap{{QStringLiteral("id"), QString::fromStdString(d.id)},
-                                           {QStringLiteral("name"), QString::fromStdString(d.name)},
-                                           {QStringLiteral("system"), d.system},
-                                           {QStringLiteral("isDefault"), d.isDefault},
-                                           {QStringLiteral("rate"), d.sampleRate},
-                                           {QStringLiteral("channels"), d.channels}});
+            const QString name = QString::fromStdString(d.name);
+            const QString kind = sourceKind(name, d.system, cameras);
+            // Default devices first in their group.
+            const int rank = static_cast<int>(order.indexOf(kind)) * 2 + (d.isDefault ? 0 : 1);
+            found.emplace_back(rank, QVariantMap{{QStringLiteral("id"), QString::fromStdString(d.id)},
+                                                 {QStringLiteral("name"), name},
+                                                 {QStringLiteral("kind"), kind},
+                                                 {QStringLiteral("system"), d.system},
+                                                 {QStringLiteral("isDefault"), d.isDefault},
+                                                 {QStringLiteral("rate"), d.sampleRate},
+                                                 {QStringLiteral("channels"), d.channels}});
         }
+        std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (auto& f : found) sources_.push_back(std::move(f.second));
     } catch (const std::exception& e) {
         setError(tr("Cannot list sound sources: %1").arg(QString::fromStdString(e.what())));
     }

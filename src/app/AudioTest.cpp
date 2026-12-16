@@ -115,17 +115,36 @@ void startAudioTest(QQuickWindow* window, const QString& folder)
         QMetaObject::invokeMethod(audioWindow, "zoomFit");
         editor->refreshSources();
     });
-    // The other two tabs of the side panel, for the pictures.
-    for (int tab : {1, 2}) {
+    steps->push_back([=] {
+        const QStringList cams{QStringLiteral("HD Pro Webcam C920")};
+        const auto kind = [&](const char* name, bool system = false) { return AudioEditor::sourceKind(QString::fromLatin1(name), system, cams); };
+        check(QStringLiteral("sources are told apart by kind"),
+              kind("Speakers (Realtek(R) Audio)", true) == QStringLiteral("speakers") && kind("Stereo Mix (Realtek(R) Audio)") == QStringLiteral("mix")
+                  && kind("Monitor of Built-in Audio") == QStringLiteral("mix") && kind("Line In (Realtek(R) Audio)") == QStringLiteral("input")
+                  && kind("CABLE Output (VB-Audio Virtual Cable)") == QStringLiteral("input")
+                  && kind("Microphone (Yeti Stereo Microphone)") == QStringLiteral("mic") && kind("Microphone Array (Intel)") == QStringLiteral("mic")
+                  && kind("Microphone (HD Pro Webcam C920)") == QStringLiteral("webcam") && kind("Microphone (BRIO 300)") == QStringLiteral("webcam"));
+        bool ordered = true;
+        int last = -1;
+        static const QStringList order{QStringLiteral("speakers"), QStringLiteral("mix"), QStringLiteral("input"), QStringLiteral("mic"), QStringLiteral("webcam")};
+        for (const QVariant& v : editor->sources()) {
+            const int k = static_cast<int>(order.indexOf(v.toMap().value(QStringLiteral("kind")).toString()));
+            ordered = ordered && k >= last;
+            last = k;
+        }
+        check(QStringLiteral("sources are listed speakers and mixes first, webcams last"), ordered);
+    });
+    // The Sources and Beats tabs of the side panel, for the pictures.
+    for (int tab : {0, 2}) {
         steps->push_back([=] {
             QObject* tabs = audioWindow->findChild<QObject*>(QStringLiteral("audioPanelTabs"));
             if (tabs != nullptr) tabs->setProperty("currentIndex", tab);
         });
-        steps->push_back([=] { grab(tab == 1 ? "audio-record-tab.png" : "audio-beats-tab.png"); });
+        steps->push_back([=] { grab(tab == 0 ? "audio-sources-tab.png" : "audio-beats-tab.png"); });
     }
     steps->push_back([=] {
         QObject* tabs = audioWindow->findChild<QObject*>(QStringLiteral("audioPanelTabs"));
-        if (tabs != nullptr) tabs->setProperty("currentIndex", 0);
+        if (tabs != nullptr) tabs->setProperty("currentIndex", 1);
         QObject* list = audioWindow->findChild<QObject*>(QStringLiteral("audioEffectList"));
         QObject* panel = list != nullptr ? list->parent() : nullptr;
         if (panel != nullptr) panel->setProperty("currentId", QStringLiteral("compressor"));

@@ -194,6 +194,10 @@ public:
 
     // ---- Recording ----
     Q_INVOKABLE void refreshSources();
+    // What a sound source is, by its name, for the Sources tab's groups, in their order: "speakers" (what the
+    // computer plays), "mix" (a mix such as Stereo Mix or a monitor), "input" (line in, digital, virtual
+    // cables), "mic", "webcam" (a camera's microphone: its name has a camera's in it, or says webcam).
+    static QString sourceKind(const QString& name, bool system, const QStringList& cameras);
     // Records from every source in `ids` at once into the sound at the cursor: `mode` "insert" pushes what
     // follows later, "replace" writes over it (and over the selection, when there is one). `gains` and
     // `pans` map a source id to dB and to -1 (left) .. 1 (right).

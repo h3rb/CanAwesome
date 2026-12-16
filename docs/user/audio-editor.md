@@ -4,7 +4,7 @@ The audio editor records and edits one sound at a time on a waveform, in a windo
 
 ## Record
 
-1. Open the **Record** tab on the right and tick one or more sources: microphones, and computer sound (what the speakers play).
+1. Open the **Sources** tab, the first on the right, and tick one or more sources. They are grouped: speakers and mixes (what the computer plays), other inputs (line in, digital, virtual cables), microphones, then webcams.
 2. Set each source's **Level**, and on a stereo sound its **Pan**. Two microphones panned left and right make a stereo pair.
 3. Choose **Insert at the cursor**, which pushes what follows later, or **Record over**, which writes over what is there from the cursor (or the selection) onward.
 4. Press **R** or the red button. Every ticked source records at once into one take, in time with the others, and the waveform grows as you record. Press **R** again to stop. The whole take is one undo step.

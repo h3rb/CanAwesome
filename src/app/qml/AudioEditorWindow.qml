@@ -56,7 +56,7 @@ Window {
         property string format: "flac"
         property int bits: 24
         property int kbps: 0
-        property int panelTab: 0
+        property int sidePanel: 0 // Sources, Effects, Beats
         property real sensitivity: 0.5
         property int minBpm: 60
         property int maxBpm: 200
@@ -619,7 +619,7 @@ Window {
 
         Rectangle { Layout.fillHeight: true; implicitWidth: 1; color: "#2c2c31" }
 
-        // ---- Side panel: effects, recording, beats ----
+        // ---- Side panel: sources (recording), effects, beats ----
         ColumnLayout {
             Layout.fillHeight: true
             Layout.preferredWidth: 340
@@ -629,10 +629,10 @@ Window {
                 id: panelTabs
                 objectName: "audioPanelTabs"
                 Layout.fillWidth: true
-                currentIndex: prefs.panelTab
-                onCurrentIndexChanged: prefs.panelTab = currentIndex
+                currentIndex: prefs.sidePanel
+                onCurrentIndexChanged: prefs.sidePanel = currentIndex
+                TabButton { text: qsTr("Sources"); icon.source: Ui.icon("mic"); icon.color: Ui.iconColor }
                 TabButton { text: qsTr("Effects"); icon.source: Ui.icon("effects"); icon.color: Ui.iconColor }
-                TabButton { text: qsTr("Record"); icon.source: Ui.icon("mic"); icon.color: Ui.iconColor }
                 TabButton { text: qsTr("Beats"); icon.source: Ui.icon("beat"); icon.color: Ui.iconColor }
             }
             StackLayout {
@@ -640,12 +640,7 @@ Window {
                 Layout.fillHeight: true
                 currentIndex: panelTabs.currentIndex
 
-                AudioEffectsPanel {
-                    id: effectsPanel
-                    editor: editor
-                }
-
-                // ---- Record ----
+                // ---- Sources: what to record from ----
                 ColumnLayout {
                     id: recordPanel
                     spacing: 6
@@ -660,14 +655,14 @@ Window {
                             const mic = editor.sources.find(s => !s.system && s.isDefault) || editor.sources.find(s => !s.system)
                             if (mic) ids = [mic.id]
                         }
-                        if (editor.startRecording(ids, prefs.recordMode, gains, pans)) panelTabs.currentIndex = 1
+                        if (editor.startRecording(ids, prefs.recordMode, gains, pans)) panelTabs.currentIndex = 0
                     }
                     Component.onCompleted: editor.refreshSources()
 
                     RowLayout {
                         Layout.fillWidth: true
                         Layout.margins: 8
-                        Label { text: qsTr("Sources"); font.bold: true; Layout.fillWidth: true }
+                        Label { text: qsTr("Record from"); font.bold: true; Layout.fillWidth: true }
                         Tool { iconName: "refresh"; tip: qsTr("Look for sources again (a microphone just plugged in)"); enabled: !editor.recording; onClicked: editor.refreshSources() }
                     }
                     Label {
@@ -686,6 +681,20 @@ Window {
                         model: editor.sources
                         spacing: 2
                         ScrollBar.vertical: ScrollBar {}
+                        // Grouped: speakers and mixes, other inputs, microphones, webcams.
+                        section.property: "kind"
+                        section.delegate: Label {
+                            required property string section
+                            width: ListView.view.width
+                            leftPadding: 8
+                            topPadding: 6
+                            bottomPadding: 2
+                            font.pixelSize: 11
+                            font.bold: true
+                            color: "#a1a1aa"
+                            text: ({ speakers: qsTr("Speakers"), mix: qsTr("Mixes"), input: qsTr("Other inputs"),
+                                     mic: qsTr("Microphones"), webcam: qsTr("Webcams") })[section] || section
+                        }
                         delegate: Rectangle {
                             id: srcRow
                             required property var modelData
@@ -784,6 +793,11 @@ Window {
                     }
                 }
 
+                AudioEffectsPanel {
+                    id: effectsPanel
+                    editor: editor
+                }
+
                 // ---- Beats ----
                 ColumnLayout {
                     id: beatsPanel
@@ -853,7 +867,7 @@ Window {
                         Layout.rightMargin: 8
                         text: qsTr("Delay in time with the beat")
                         enabled: editor.bpm > 0
-                        onClicked: { effectsPanel.choose("delay", { bpm: Math.round(editor.bpm) }); panelTabs.currentIndex = 0 }
+                        onClicked: { effectsPanel.choose("delay", { bpm: Math.round(editor.bpm) }); panelTabs.currentIndex = 1 }
                         ToolTip.visible: hovered
                         ToolTip.text: qsTr("Opens the Delay effect set to this tempo")
                     }
