@@ -108,6 +108,16 @@ std::vector<render::ExportClip> ExportController::clipsOf(const core::Project& p
             e.denoise = c.denoise;
             e.clarity = c.clarity;
             e.skipSpeakers = m->speakersApart;
+            if (c.soundFx.is_array()) {
+                for (const core::Json& fx : c.soundFx) {
+                    if (fx.value("off", false) || !fx.contains("id")) continue;
+                    media::MixEffect one{fx["id"].get<std::string>(), {}};
+                    if (fx.contains("params") && fx["params"].is_object())
+                        for (const auto& [k, v] : fx["params"].items())
+                            if (v.is_number()) one.params[k] = v.get<double>();
+                    e.soundFx.push_back(std::move(one));
+                }
+            }
             if (const auto tr = transitions.find(c.id); tr != transitions.end() && e.video) {
                 e.transitionIn = tr->second.in.type;
                 e.transitionInNs = tr->second.in.duration * kNsPerUs;

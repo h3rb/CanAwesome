@@ -279,3 +279,53 @@ TEST_CASE("the mixer adds a tick at each click, wherever the block boundaries fa
     mixer.mix(rest.data(), 10);
     CHECK(rest[0] == Catch::Approx(tick[5]).margin(1e-6));
 }
+
+TEST_CASE("a clip's sound effects run on its whole sound, once, before its volume", "[media][mixer][sound]")
+{
+    AudioMixer::clearRenderCache();
+    // 1 s of the file from 2 s in, at 0.5 s on the timeline, reversed then made 6 dB quieter, at half volume.
+    MixClip c{"a", 500'000'000, 2'000'000'000, 1'000'000'000};
+    c.volume = 0.5;
+    c.effects = {{"reverse", {}}, {"amplify", {{"gain", -6.0206}}}, {"tone", {}}, {"no-such-effect", {}}};
+    const int before = AudioMixer::renderCount();
+    std::vector<float> out;
+    {
+        AudioMixer m({c}, kRate, 2, fakes());
+        m.seek(0);
+        out = mixed(m, 2000);
+    }
+    CHECK(AudioMixer::renderCount() == before + 1);
+    CHECK(out[2 * 499] == 0.0f);
+    // Reversed: the clip starts with the file's last sample (2.999 s × 0.1), halved by the effect and by the volume.
+    CHECK(out[2 * 500] == Catch::Approx(0.2999 * 0.25).margin(1e-4));
+    CHECK(out[2 * 1499] == Catch::Approx(0.2 * 0.25).margin(1e-4));
+    CHECK(out[2 * 1500] == 0.0f); // the generator and the unknown effect were left out: same length, no tone after
+
+    // Another mixer of the same clip, with another volume, takes it from the cache; from the middle as well.
+    c.volume = 1.0;
+    {
+        AudioMixer m({c}, kRate, 2, fakes());
+        m.seek(1'000'000'000);
+        const auto again = mixed(m, 10);
+        CHECK(again[0] == Catch::Approx((0.2999 - 0.05) * 0.5).margin(1e-4));
+    }
+    CHECK(AudioMixer::renderCount() == before + 1);
+
+    // Changed params: rendered again.
+    c.effects[1].params["gain"] = 0;
+    {
+        AudioMixer m({c}, kRate, 2, fakes());
+        m.seek(0);
+        const auto louder = mixed(m, 1000);
+        CHECK(louder[2 * 500] == Catch::Approx(0.2999).margin(1e-4));
+    }
+    CHECK(AudioMixer::renderCount() == before + 2);
+
+    // A clip whose only effects cannot run on the timeline plays as it is, without a render.
+    MixClip plain{"a", 0, 2'000'000'000, 1'000'000'000};
+    plain.effects = {{"tone", {}}};
+    AudioMixer m({plain}, kRate, 2, fakes());
+    m.seek(0);
+    CHECK(mixed(m, 10)[0] == Catch::Approx(0.2).margin(1e-6));
+    CHECK(AudioMixer::renderCount() == before + 2);
+}

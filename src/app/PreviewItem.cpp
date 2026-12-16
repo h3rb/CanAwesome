@@ -1024,6 +1024,14 @@ void PreviewItem::setSounds(const QVariantList& sounds)
         c.denoise = m.value(QStringLiteral("denoise"), 0.0).toDouble();
         c.clarity = m.value(QStringLiteral("clarity"), 0.0).toDouble();
         c.skipSpeakers = m.value(QStringLiteral("skipSpeakers"), false).toBool();
+        for (const QVariant& fx : m.value(QStringLiteral("soundFx")).toList()) {
+            const QVariantMap f = fx.toMap();
+            if (f.value(QStringLiteral("off"), false).toBool()) continue;
+            media::MixEffect one{f.value(QStringLiteral("id")).toString().toStdString(), {}};
+            const QVariantMap params = f.value(QStringLiteral("params")).toMap();
+            for (auto it = params.cbegin(); it != params.cend(); ++it) one.params[it.key().toStdString()] = it.value().toDouble();
+            c.effects.push_back(std::move(one));
+        }
         mixClips_.push_back(std::move(c));
     }
     // Sound past the last video clip plays too (over black): the timeline is as long as either.

@@ -8,6 +8,7 @@ Sections:
 
 - `user/` – using CanAwesome
   - [getting-started.md](user/getting-started.md) – install, record, edit, export, save and recover
+  - [audio-editor.md](user/audio-editor.md) – record and edit sound on a waveform, effects, beats, saving
 - `dev/` – building, architecture, contributing
   - [building.md](dev/building.md) – toolchains and build commands
   - [standards.md](dev/standards.md) – ownership, documentation, versioning, changelog, signing, releases, updates
@@ -15,6 +16,7 @@ Sections:
   - [capture.md](dev/capture.md) – screen capture and encoding, and the capture bench
   - [capture-linux.md](dev/capture-linux.md) – Linux capture (portal, PipeWire, VA-API) and testing it in WSL2
   - [audio.md](dev/audio.md) – microphones, system audio, clock drift correction
+  - [audio-editor.md](dev/audio-editor.md) – the audio editor: sound in memory, undo, effects, beats, formats
   - [preview.md](dev/preview.md) – timeline preview: decoding, the GPU compositor, the preview bench
   - [export.md](dev/export.md) – export: the compositor on a headless device into the hardware encoder, mixed sound, `--export`
   - [recorder.md](dev/recorder.md) – the app's Record tab and `recorder::Session`

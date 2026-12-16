@@ -54,6 +54,8 @@ class ProjectController : public QObject {
     Q_PROPERTY(QVariantList filters READ filters NOTIFY changed)
     // The filters a filter clip can run (core/Filters.hpp): [{type, label, group, tip, params: [...]}].
     Q_PROPERTY(QVariantList filterTypes READ filterTypes CONSTANT)
+    // The audio editor's effects that a clip's sound can take (clip.set-sound-fx), for Modifiers.
+    Q_PROPERTY(QVariantList soundEffects READ soundEffects CONSTANT)
     // Ready-made filter stacks: [{name, tip, scope, filters}].
     Q_PROPERTY(QVariantList filterPresets READ filterPresets CONSTANT)
     // The Modifiers palette: transitions (core/TransitionCatalog.hpp, and the user's own from their
@@ -138,6 +140,7 @@ public:
     QVariantList overlays() const;
     QVariantList filters() const;
     static QVariantList filterTypes();
+    static QVariantList soundEffects();
     static QVariantList filterPresets();
     QVariantList transitionCatalog() const;
     static QVariantList templateLayouts();

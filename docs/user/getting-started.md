@@ -146,7 +146,7 @@ Pictures (PNG, JPEG, WebP, BMP, TIFF and animated GIF) work the same way: add on
 The sidebar on the right has two tabs. The **»** button at its top folds it to a strip of icons; click an icon to open it there again.
 
 - **Media** holds the project's recordings and anything you stage for later: video, pictures, music and sound, captions (.srt), fonts and 3D models (.obj). Drop files on it, or use **Add files…**. Staging a file does not put it on the timeline.
-- **Modifiers** holds what changes the video: transitions, entrances and exits, templates, zoom and motion, fades, looks, filters, particles, titles and annotations, and the composite divider. Type in **Find a modifier** to narrow the list. Click a section's name to fold it.
+- **Modifiers** holds what changes the video: transitions, entrances and exits, templates, zoom and motion, fades, looks, filters, particles, titles and annotations, the composite divider, and sound effects for clips with sound (see [audio-editor.md](audio-editor.md#effects-on-timeline-clips)). Type in **Find a modifier** to narrow the list. Click a section's name to fold it.
 
 Drag anything from the sidebar to where you want it:
 

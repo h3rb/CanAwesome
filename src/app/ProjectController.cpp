@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ProjectController.hpp"
 
+#include "AudioEditor.hpp"
 #include "PortableMode.hpp"
 #include "UserShaders.hpp"
 
@@ -1116,6 +1117,7 @@ QVariantList ProjectController::soundsNow() const
                                    {QStringLiteral("fadeOut"), seconds(c.fadeOut)},
                                    {QStringLiteral("denoise"), c.denoise},
                                    {QStringLiteral("clarity"), c.clarity},
+                                   {QStringLiteral("soundFx"), toVariant(c.soundFx)},
                                    {QStringLiteral("skipSpeakers"), m->speakersApart},
                                    {QStringLiteral("muted"), track.muted}});
         }
@@ -1506,6 +1508,11 @@ bool ProjectController::removeShaderPreset(const QString& path) const { return a
 
 QString ProjectController::userShadersFolder() const { return app::userShadersDir(); }
 
+QVariantList ProjectController::soundEffects()
+{
+    return AudioEditor::effectList(true);
+}
+
 QVariantList ProjectController::filterTypes()
 {
     static const QVariantList types = QJsonDocument::fromJson(QByteArray::fromStdString(core::filterTypesJson().dump())).array().toVariantList();
@@ -1601,6 +1608,7 @@ QVariantList ProjectController::tracksNow() const
                                      {QStringLiteral("fadeOut"), seconds(c.fadeOut)},
                                      {QStringLiteral("denoise"), c.denoise},
                                      {QStringLiteral("clarity"), c.clarity},
+                                     {QStringLiteral("soundFx"), toVariant(c.soundFx.is_array() ? c.soundFx : core::Json::array())},
                                      {QStringLiteral("transcribe"), !(c.params.is_object() && c.params.value("noTranscribe", false))},
                                      {QStringLiteral("start"), seconds(c.start)},
                                      {QStringLiteral("duration"), seconds(c.duration)},

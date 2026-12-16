@@ -26,6 +26,10 @@ Rectangle {
         property string folded: "" // section names folded shut, "|" between
     }
     property alias collapsed: state.collapsed
+    // A sound or video file to open in the audio editor.
+    signal editAudio(string path)
+    // Open the audio editor window empty, to record or open a sound.
+    signal openSoundEditor()
     property alias tab: state.tab
     implicitWidth: collapsed ? 48 : 300
     color: "#18181b"
@@ -65,6 +69,14 @@ Rectangle {
                                   : qsTr("Drop on the start or the end of a video clip, or where two video clips overlap"),
                        items: catalog.filter(e => e.group === g).map(e => ({ kind: "transition", label: e.name, tip: e.tip, icon: entry ? "entrances" : "transitions", entry: e })) })
         }
+        // Sound effects for clips with sound, one section a group (Volume, Delay and space, EQ and filters, ...).
+        const fx = project.soundEffects
+        const fxGroups = []
+        for (const e of fx) if (fxGroups.indexOf(e.group) < 0) fxGroups.push(e.group)
+        for (const g of fxGroups)
+            out.push({ name: qsTr("Sound: %1").arg(g), icon: "waveform",
+                       tip: qsTr("Drop on a clip with sound, or double-click for the selected one. Its settings are under the timeline, by the volume"),
+                       items: fx.filter(e => e.group === g).map(e => ({ kind: "sound", label: e.name, tip: e.tip, icon: "waveform", effect: e.id })) })
         out.push({ name: qsTr("Templates"), icon: "templates", tip: qsTr("Several pictures in set places: the clips under the playhead fill them"),
                    items: project.templateLayouts.map(l => ({ kind: "template", label: l.name, tip: l.tip, icon: "templates", layout: l.layout })) })
         out.push({ name: qsTr("Zoom and motion"), icon: "motion", tip: qsTr("Zooms, and ready-made motion for a clip"),
@@ -279,6 +291,20 @@ Rectangle {
                         ToolTip.visible: hovered
                         ToolTip.text: qsTr("Bring files into the media without putting them on the timeline: video, pictures, music and sound, .srt captions, fonts (.ttf, .otf) and 3D models (.obj, .stl). Or drop them here")
                     }
+                    Button {
+                        objectName: "openSoundEditor"
+                        Layout.fillWidth: !bar.collapsed
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.leftMargin: bar.collapsed ? 0 : 6
+                        Layout.rightMargin: bar.collapsed ? 0 : 6
+                        icon.source: Ui.icon("waveform")
+                        icon.color: Ui.iconColor
+                        display: bar.collapsed ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon
+                        text: qsTr("Open Sound Editor…")
+                        onClicked: bar.openSoundEditor()
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Record or edit a sound on a waveform in its own window. It saves back to this media palette. To edit a sound already here, right-click it")
+                    }
                     Label {
                         visible: bar.project.mediaFiles.length === 0 && !bar.collapsed
                         Layout.fillWidth: true
@@ -427,6 +453,13 @@ Rectangle {
                             }
                             Menu {
                                 id: mediaMenu
+                                MenuItem {
+                                    objectName: "mediaEditAudio"
+                                    text: qsTr("Edit in the audio editor")
+                                    // Sound, and the sound of a video; not pictures, captions, fonts or models.
+                                    enabled: mediaRow.m.kind === "" && !mediaRow.m.missing && !bar.pictureExt.test(mediaRow.m.path)
+                                    onTriggered: bar.editAudio(mediaRow.m.path)
+                                }
                                 MenuItem {
                                     text: qsTr("Remove from the media")
                                     enabled: mediaRow.m.uses === 0

@@ -12,7 +12,8 @@ import CanAwesome
 // go does nothing. One undo step for each drop.
 //
 // A payload is {kind, label, icon, ...}: media {media}; zoom; filter {args: filter.add's}; annotation
-// {annotation, params}; transition {entry}; motion {preset}; template {layout}; composite.
+// {annotation, params}; transition {entry}; motion {preset}; template {layout}; composite; sound {effect} (a
+// sound effect for a clip with sound).
 Item {
     id: drag
     required property ProjectController project
@@ -45,6 +46,7 @@ Item {
         case "annotation": return "overlay"
         case "transition": return "clip:transition"
         case "motion": return "clip:video"
+        case "sound": return "clip:sound"
         case "template": return "template"
         case "composite": return "composite"
         }
@@ -84,6 +86,22 @@ Item {
         return null
     }
 
+    // The clip with sound to put a sound effect on at `t`: the selected one when it plays there, else the top
+    // one heard there. Its id, or "".
+    function soundAt(t) {
+        const heard = (track, c) => !c.plugin && !c.freeze && !track.muted && c.start <= t && t < c.start + c.duration
+                                    && (track.kind === "audio" || (track.kind === "video" && c.audio === true && c.volume > 0))
+        const tracks = project.tracks
+        for (const track of tracks)
+            for (const c of track.clips)
+                if (c.id === timeline.selectedClip && heard(track, c)) return c.id
+        for (let i = tracks.length - 1; i >= 0; --i) {
+            const c = tracks[i].clips.find(c => heard(tracks[i], c))
+            if (c !== undefined) return c.id
+        }
+        return ""
+    }
+
     function begin(p, scene) {
         payload = p
         zone = ""
@@ -109,6 +127,7 @@ Item {
             valid = h.ok
             reason = h.ok ? "" : payload.kind === "composite" ? qsTr("The project already has a composite divider")
                                : payload.kind === "media" && payload.media.kind === "font" ? qsTr("Drop a font on a title, lower third, callout or step number")
+                               : payload.kind === "sound" ? qsTr("Drop it on a clip with sound")
                                : qsTr("Drop it on a video clip")
             return
         }
@@ -291,6 +310,11 @@ Item {
             if (c === null || c.id === "") return ""
             if (p.kind === "motion") return project.run("clip.motion-preset", { clip: c.id, preset: p.preset }) ? c.id : ""
             return project.applyTransition(c.id, c.edge, p.entry, w.canvas ? 0 : (w.seconds || 0)) ? c.id : ""
+        }
+        case "sound": {
+            const id = w.canvas ? soundAt(w.at) : w.clip
+            if (id === "") return ""
+            return project.run("clip.add-sound-fx", { clip: id, effect: p.effect }) ? id : ""
         }
         case "template":
             return project.addTemplate(p.layout, w.at, Math.max(3, project.duration - w.at))

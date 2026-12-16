@@ -3,12 +3,18 @@
 #include "canawesome/media/AudioMixer.hpp"
 
 #include "canawesome/media/Denoiser.hpp"
+#include "canawesome/media/SoundFx.hpp"
 #include "canawesome/media/VoiceClarity.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <atomic>
 #include <exception>
+#include <filesystem>
 #include <functional>
+#include <list>
+#include <mutex>
+#include <sstream>
 #include <utility>
 
 namespace canawesome::media {
@@ -158,12 +164,84 @@ struct AudioMixer::Source {
     std::vector<float> buf;
     std::int64_t bufStart = 0;
     Stretcher stretch; // speed other than 1, keeping the pitch: reads from bufStart on
+    // Effects: the clip's whole sound with them, from its first timeline sample (render()).
+    std::shared_ptr<const std::vector<float>> rendered;
 };
 
 namespace {
 
 // How much of a clip the noise profile is measured from: enough to find its pauses.
 constexpr double kProfileSeconds = 10.0;
+
+// Clips rendered with their effects, most recently used first.
+struct RenderCache {
+    std::mutex lock;
+    std::list<std::pair<std::string, std::shared_ptr<const std::vector<float>>>> items;
+    std::size_t bytes = 0;
+    std::atomic<int> renders{0};
+
+    std::shared_ptr<const std::vector<float>> find(const std::string& key)
+    {
+        const std::scoped_lock hold(lock);
+        for (auto it = items.begin(); it != items.end(); ++it) {
+            if (it->first != key) continue;
+            items.splice(items.begin(), items, it);
+            return items.front().second;
+        }
+        return nullptr;
+    }
+    void put(const std::string& key, std::shared_ptr<const std::vector<float>> v)
+    {
+        const std::scoped_lock hold(lock);
+        const std::size_t size = v->size() * sizeof(float);
+        if (size > AudioMixer::kRenderCacheBytes) return;
+        for (auto it = items.begin(); it != items.end(); ++it) {
+            if (it->first != key) continue;
+            bytes -= it->second->size() * sizeof(float);
+            items.erase(it);
+            break;
+        }
+        items.emplace_front(key, std::move(v));
+        bytes += size;
+        while (bytes > AudioMixer::kRenderCacheBytes && items.size() > 1) {
+            bytes -= items.back().second->size() * sizeof(float);
+            items.pop_back();
+        }
+    }
+    void clear()
+    {
+        const std::scoped_lock hold(lock);
+        items.clear();
+        bytes = 0;
+    }
+};
+
+RenderCache& renderCache()
+{
+    static RenderCache cache;
+    return cache;
+}
+
+// Everything a rendered clip depends on: the file (and when it last changed), the part played, how it is read,
+// and its effects. Not its volume or fades, which come after.
+std::string renderKey(const MixClip& c, int rate, int channels)
+{
+    std::ostringstream k;
+    k.precision(17);
+    k << c.path << '|';
+    std::error_code ec;
+    const std::filesystem::path path(std::u8string(c.path.begin(), c.path.end()));
+    k << std::filesystem::file_size(path, ec) << '|';
+    const auto when = std::filesystem::last_write_time(path, ec);
+    if (!ec) k << when.time_since_epoch().count();
+    k << '|' << c.inNs << '|' << c.durationNs << '|' << c.speed << '|' << c.keepPitch << '|' << c.denoise << '|' << c.clarity << '|'
+      << c.skipSpeakers << '|' << rate << '|' << channels;
+    for (const MixEffect& e : c.effects) {
+        k << '|' << e.id;
+        for (const auto& [name, v] : e.params) k << ',' << name << '=' << v;
+    }
+    return k.str();
+}
 
 std::int64_t toSamples(std::int64_t ns, int rate)
 {
@@ -182,6 +260,11 @@ AudioMixer::AudioMixer(std::vector<MixClip> clips, int sampleRate, int channels,
     for (MixClip& c : clips) {
         const std::size_t i = index++;
         if (c.durationNs <= 0) continue;
+        // Only effects that keep the length and are known run on a timeline clip.
+        std::erase_if(c.effects, [](const MixEffect& e) {
+            const FxInfo* info = SoundFx::find(e.id);
+            return info == nullptr || info->generator || info->changesLength;
+        });
         Source s;
         s.index = i;
         s.start = toSamples(c.startNs, rate_);
@@ -205,7 +288,11 @@ void AudioMixer::setDucked(const std::vector<bool>& clips)
 
 void AudioMixer::open(Source& s)
 {
-    if (s.reader || s.failed) return;
+    if (s.reader || s.failed || s.rendered) return;
+    if (!s.clip.effects.empty()) {
+        s.rendered = renderCache().find(renderKey(s.clip, rate_, channels_));
+        if (s.rendered) return;
+    }
     try {
         s.reader = open_(s.clip.path, rate_, channels_, s.clip.skipSpeakers);
         s.failed = s.reader == nullptr || s.reader->streams() == 0;
@@ -225,6 +312,56 @@ void AudioMixer::open(Source& s)
         if (!s.noise.empty()) s.denoiser = std::make_unique<Denoiser>(channels_, s.noise, s.clip.denoise);
     }
     if (s.reader && s.clip.clarity > 0 && !s.clarity) s.clarity = std::make_unique<VoiceClarity>(rate_, channels_, s.clip.clarity);
+    if (s.reader && !s.clip.effects.empty()) render(s);
+}
+
+void AudioMixer::render(Source& s)
+{
+    const auto ch = static_cast<std::size_t>(channels_);
+    const std::int64_t frames = s.end - s.start;
+    SoundBuffer sound(rate_, channels_, static_cast<std::size_t>(frames));
+    seekSource(s, s.start);
+    constexpr std::int64_t kChunk = 65536;
+    for (std::int64_t k = s.start; k < s.end; k += kChunk) {
+        const std::int64_t n = std::min(kChunk, s.end - k);
+        float* dst = sound.samples.data() + static_cast<std::size_t>(k - s.start) * ch;
+        if (s.clip.speed == 1.0) {
+            readSource(s, dst, static_cast<int>(n));
+        } else {
+            part_.resize(static_cast<std::size_t>(n) * ch);
+            readFaster(s, k, k + n);
+            std::copy(part_.begin(), part_.end(), dst);
+        }
+    }
+    for (const MixEffect& e : s.clip.effects) {
+        try {
+            SoundBuffer next = SoundFx::run(e.id, sound, e.params);
+            if (next.rate != rate_ || next.channels != channels_) continue;
+            // A tail (reverb, echo) past the clip's end is cut off; the clip keeps its length.
+            next.samples.resize(sound.samples.size(), 0.0f);
+            sound = std::move(next);
+        } catch (const std::exception&) {
+            // An effect that fails is left out; the others still run.
+        }
+    }
+    auto done = std::make_shared<const std::vector<float>>(std::move(sound.samples));
+    renderCache().put(renderKey(s.clip, rate_, channels_), done);
+    ++renderCache().renders;
+    s.rendered = std::move(done);
+    s.reader.reset();
+    s.denoiser.reset();
+    s.clarity.reset();
+    s.next = -1;
+}
+
+void AudioMixer::clearRenderCache()
+{
+    renderCache().clear();
+}
+
+int AudioMixer::renderCount()
+{
+    return renderCache().renders.load();
 }
 
 void AudioMixer::seekSource(Source& s, std::int64_t a)
@@ -312,7 +449,9 @@ void AudioMixer::seek(std::int64_t ns)
     duckHold_ = 0;
     for (Source& s : sources_) {
         s.next = -1;
-        if (pos_ >= s.start && pos_ < s.end) open(s);
+        // Clips with effects coming up in the next minute are rendered now, so playing does not stop for them.
+        if ((pos_ >= s.start && pos_ < s.end) || (!s.clip.effects.empty() && s.end > pos_ && s.start < pos_ + std::int64_t{60} * rate_))
+            open(s);
     }
 }
 
@@ -332,19 +471,27 @@ void AudioMixer::mix(float* out, int frames)
             if (s0 >= s.end) { // done with it
                 s.reader.reset();
                 s.denoiser.reset();
+                s.rendered.reset();
             }
             continue;
         }
         open(s);
-        if (!s.reader) continue;
-        if (s.next != a) seekSource(s, a);
+        if (!s.reader && !s.rendered) continue;
         part_.resize(static_cast<std::size_t>(b - a) * ch);
-        if (s.clip.speed == 1.0) {
-            readSource(s, part_.data(), static_cast<int>(b - a));
+        if (s.rendered) {
+            const auto from = static_cast<std::size_t>(a - s.start) * ch;
+            const std::size_t count = std::min(part_.size(), s.rendered->size() > from ? s.rendered->size() - from : 0);
+            std::fill(part_.begin(), part_.end(), 0.0f);
+            std::copy_n(s.rendered->begin() + static_cast<std::ptrdiff_t>(from), count, part_.begin());
         } else {
-            readFaster(s, a, b);
+            if (s.next != a) seekSource(s, a);
+            if (s.clip.speed == 1.0) {
+                readSource(s, part_.data(), static_cast<int>(b - a));
+            } else {
+                readFaster(s, a, b);
+            }
+            s.next = b;
         }
-        s.next = b;
         const std::size_t off = static_cast<std::size_t>(a - s0) * ch;
         const double fadeIn = static_cast<double>(toSamples(s.clip.fadeInNs, rate_));
         const double fadeOut = static_cast<double>(toSamples(s.clip.fadeOutNs, rate_));

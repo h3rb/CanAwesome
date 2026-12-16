@@ -1414,6 +1414,21 @@ ApplicationWindow {
                 TabButton { text: qsTr("Editor"); icon.source: Ui.icon("preview"); icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor; ToolTip.visible: hovered; ToolTip.text: qsTr("Edit on the timeline, see the result and export it") }
             }
             ToolButton {
+                icon.source: Ui.icon("waveform")
+                icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                display: Ui.display
+                objectName: "audioEditorButton"
+                text: qsTr("Audio editor")
+                onClicked: audioEditorWindow.raiseEditor()
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Record and edit sound on a waveform in a window of its own: cut, splice, effects, beats. Saves to the media or a file")
+                AudioEditorWindow {
+                    id: audioEditorWindow
+                    project: project
+                    visible: false
+                }
+            }
+            ToolButton {
                 icon.source: Ui.icon("shortcuts")
                 icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
                 display: Ui.display
@@ -4343,6 +4358,28 @@ ApplicationWindow {
                             ToolTip.visible: hovered
                             ToolTip.text: qsTr("Make a voice easier to follow: rumble taken out, boominess turned down and the consonants brought forward")
                         }
+                        // Sound effects (from Modifiers): their order, on or off and settings.
+                        ToolButton {
+                            id: soundFxButton
+                            objectName: "soundFxButton"
+                            icon.source: Ui.icon("waveform")
+                            icon.color: enabled ? Ui.iconColor : Ui.iconDisabledColor
+                            display: Ui.display
+                            readonly property int count: window.selectedSound !== null && window.selectedSound.soundFx ? window.selectedSound.soundFx.length : 0
+                            text: count > 0 ? qsTr("Effects (%1)…").arg(count) : qsTr("Effects…")
+                            highlighted: count > 0
+                            onClicked: soundFxEditor.opened ? soundFxEditor.close() : soundFxEditor.open()
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Sound effects on the selected clip: reverb, echo, EQ, compressor and more. Add them here or drag them from Modifiers onto a clip")
+                            SoundFxEditor {
+                                id: soundFxEditor
+                                project: project
+                                target: window.selectedSound
+                                y: -height - 6
+                                x: Math.min(0, (window.width - soundFxButton.mapToItem(null, 0, 0).x) - width - 8)
+                                onTargetChanged: if (target === null) close()
+                            }
+                        }
                         // Cut pauses: looks first (dryRun), then asks.
                         ToolButton {
                             icon.source: Ui.icon("pauses")
@@ -4524,6 +4561,8 @@ ApplicationWindow {
                 Layout.preferredWidth: implicitWidth
                 project: project
                 dragger: paletteDrag
+                onEditAudio: path => audioEditorWindow.openFile(path)
+                onOpenSoundEditor: audioEditorWindow.raiseEditor()
             }
         }
     }

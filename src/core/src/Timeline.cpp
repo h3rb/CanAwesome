@@ -106,6 +106,26 @@ std::string newId(Project& p, char prefix)
     return std::string(1, prefix) + std::to_string(p.nextId++);
 }
 
+Json soundFxFromJson(const Json& list)
+{
+    Json out = Json::array();
+    if (!list.is_array()) return out;
+    for (const Json& e : list) {
+        if (!e.is_object() || !e.contains("id") || !e["id"].is_string() || e["id"].get<std::string>().empty()) continue;
+        Json params = Json::object();
+        if (e.contains("params") && e["params"].is_object()) {
+            for (const auto& [k, v] : e["params"].items()) {
+                if (v.is_number()) params[k] = v.get<double>();
+                else if (v.is_boolean()) params[k] = v.get<bool>() ? 1.0 : 0.0;
+            }
+        }
+        Json one = {{"id", e["id"]}, {"params", params}};
+        if (e.value("off", false)) one["off"] = true;
+        out.push_back(std::move(one));
+    }
+    return out;
+}
+
 Json clipJson(const Clip& c)
 {
     Json j = {{"id", c.id}, {"media", c.media}, {"start", toSeconds(c.start)}, {"in", toSeconds(c.in)}, {"duration", toSeconds(c.duration)}};
@@ -118,6 +138,7 @@ Json clipJson(const Clip& c)
     if (c.fadeOut != 0) j["fadeOut"] = toSeconds(c.fadeOut);
     if (c.denoise != 0) j["denoise"] = c.denoise;
     if (c.clarity != 0) j["clarity"] = c.clarity;
+    if (c.soundFx.is_array() && !c.soundFx.empty()) j["soundFx"] = c.soundFx;
     if (c.speed != 1.0) j["speed"] = c.speed;
     if (c.freeze) j["freeze"] = true;
     if (!c.link.empty()) j["link"] = c.link;
@@ -144,6 +165,7 @@ Clip clipFromJson(const Json& c)
     if (c.contains("fadeOut")) clip.fadeOut = toMicros(c.at("fadeOut"));
     clip.denoise = std::clamp(c.value("denoise", 0.0), 0.0, 1.0);
     clip.clarity = std::clamp(c.value("clarity", 0.0), 0.0, 1.0);
+    clip.soundFx = soundFxFromJson(c.value("soundFx", Json::array()));
     clip.speed = std::clamp(c.value("speed", 1.0), kMinSpeed, kMaxSpeed);
     clip.freeze = clip.plugin.empty() && c.value("freeze", false);
     clip.link = c.value("link", std::string());
@@ -1964,6 +1986,41 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 });
             });
 
+    bus.add({"clip.set-sound-fx",
+             "Set a clip's sound effects, run in order on its whole sound: [{id, params, off}] with ids from the audio "
+             "editor's effects (reverb, echo, eq10, ...; generators and effects that change the length are not used). "
+             "Params left out take their defaults; off: kept but not heard. An empty list takes them all away",
+             schema(R"({"type":"object","properties":{"clip":{"type":"string"},
+                        "effects":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string","minLength":1},
+                          "params":{"type":"object"},"off":{"type":"boolean"}},"required":["id"]}}},
+                        "required":["clip","effects"],"additionalProperties":false})")},
+            [&p](const Json& a) {
+                return changing(p, [&] {
+                    Clip& c = clipById(p, a["clip"].get<std::string>()).clip();
+                    if (!c.plugin.empty()) refuse(c.id + " has no sound (it is a " + c.plugin + ")");
+                    c.soundFx = soundFxFromJson(a["effects"]);
+                    return clipJson(c);
+                });
+            });
+
+    bus.add({"clip.add-sound-fx",
+             "Add a sound effect to the end of a clip's effects (see clip.set-sound-fx)",
+             schema(R"({"type":"object","properties":{"clip":{"type":"string"},"effect":{"type":"string","minLength":1},
+                        "params":{"type":"object"}},"required":["clip","effect"],"additionalProperties":false})")},
+            [&p](const Json& a) {
+                return changing(p, [&] {
+                    Clip& c = clipById(p, a["clip"].get<std::string>()).clip();
+                    if (!c.plugin.empty()) refuse(c.id + " has no sound (it is a " + c.plugin + ")");
+                    if (!c.soundFx.is_array()) c.soundFx = Json::array();
+                    if (c.soundFx.size() >= 32) refuse(c.id + " already has 32 sound effects");
+                    Json one = {{"id", a["effect"]}, {"params", a.value("params", Json::object())}};
+                    Json list = c.soundFx;
+                    list.push_back(std::move(one));
+                    c.soundFx = soundFxFromJson(list);
+                    return clipJson(c);
+                });
+            });
+
     bus.add({"clip.separate-audio",
              "Put a video clip's sound on an audio track of its own, as a clip at the same time that can be moved, trimmed "
              "and changed on its own; the video clip goes silent. The sound goes on the first audio track free there, or a "
@@ -1989,6 +2046,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     video.fadeOut = 0;
                     video.denoise = 0;
                     video.clarity = 0;
+                    video.soundFx = Json::array();
                     Track* target = nullptr;
                     for (auto& t : p.tracks) {
                         if (t.kind != "audio") continue;
