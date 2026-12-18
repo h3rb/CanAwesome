@@ -14,6 +14,7 @@
 #include <cmath>
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <string>
 
 namespace canawesome::render {
@@ -166,6 +167,82 @@ inline void applyTransition(Layer& l, const core::TransitionLook& look, QSizeF c
     l.stretch[1] *= look.sy;
     for (std::size_t i = 0; i < 8; ++i) l.warp[i] += static_cast<float>(look.warp[i]);
     if (look.wipe > 0) l.wipe = {static_cast<float>(look.wipe), static_cast<float>(look.wipeAt), 0.04f, 0};
+}
+
+// Where a point of a layer lands on the output: the layer's unit square (its own 0..1 across and down) onto
+// its four corners, pulled by its warp and turned about its centre, in perspective (Heckbert's square-to-quad,
+// as the compositor draws it).
+struct LayerMap {
+    double a = 1, b = 0, c = 0, d = 0, e = 1, f = 0, g = 0, h = 0;
+    explicit LayerMap(const Layer& layer)
+    {
+        const double w = layer.rect.width(), ht = layer.rect.height();
+        const QPointF mid = layer.rect.center();
+        const double turn = layer.rotationDeg * 3.14159265358979323846 / 180.0;
+        const double cs = std::cos(turn), sn = std::sin(turn);
+        static constexpr double unit[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+        double x[4], y[4];
+        for (int i = 0; i < 4; ++i) {
+            const double lx = (unit[i][0] - 0.5 + layer.warp[static_cast<std::size_t>(2 * i)]) * w;
+            const double ly = (unit[i][1] - 0.5 + layer.warp[static_cast<std::size_t>(2 * i + 1)]) * ht;
+            x[i] = mid.x() + lx * cs - ly * sn;
+            y[i] = mid.y() + lx * sn + ly * cs;
+        }
+        const double dx1 = x[1] - x[2], dx2 = x[3] - x[2], dx3 = x[0] - x[1] + x[2] - x[3];
+        const double dy1 = y[1] - y[2], dy2 = y[3] - y[2], dy3 = y[0] - y[1] + y[2] - y[3];
+        const double den = dx1 * dy2 - dx2 * dy1;
+        if (std::abs(den) > 1e-12 && (std::abs(dx3) > 1e-9 || std::abs(dy3) > 1e-9)) {
+            g = (dx3 * dy2 - dx2 * dy3) / den;
+            h = (dx1 * dy3 - dx3 * dy1) / den;
+        }
+        a = x[1] - x[0] + g * x[1];
+        b = x[3] - x[0] + h * x[3];
+        c = x[0];
+        d = y[1] - y[0] + g * y[1];
+        e = y[3] - y[0] + h * y[3];
+        f = y[0];
+    }
+    [[nodiscard]] QPointF operator()(double u, double v) const
+    {
+        const double wv = g * u + h * v + 1;
+        const double k = std::abs(wv) < 1e-12 ? 1.0 : 1.0 / wv;
+        return {(a * u + b * v + c) * k, (d * u + e * v + f) * k};
+    }
+};
+
+// The layer a picture is drawn as at one moment, without its frame: placed in its slot, moved by its motion
+// (`motion`: its keyframes at that moment, if any), shown as its transition has it, fitted to the picture's shape
+// (`aspect`: width / height), then cropped and shaped. As the preview and the export place video clips, so what
+// is drawn over a picture (its recording's cursor) lands where the picture is, however it is moved or turned.
+inline Layer placedPicture(std::size_t slot, const core::Motion* motion, const std::optional<core::TransitionLook>& look, double aspect,
+                           const core::Crop& crop, const std::string& shape, QSizeF canvas, QPointF origin = {})
+{
+    Layer l = placeTrack(slot, canvas, origin);
+    if (motion != nullptr) applyMotion(l, *motion, canvas.width() / core::kCanvasWidth);
+    if (look) applyTransition(l, *look, canvas);
+    l.rect = fitAspect(l.rect, aspect);
+    applyStretch(l);
+    applyCrop(l, crop);
+    applyShape(l, shape);
+    return l;
+}
+
+// A point of the picture (its own 0..1 across and down) on a placed layer, or nothing where the layer does not
+// show it (cropped away, or cut off by a circle's corners).
+inline std::optional<QPointF> pictureToLayer(const Layer& l, const LayerMap& map, double fx, double fy)
+{
+    if (l.source.width() == 0 || l.source.height() == 0) return std::nullopt;
+    const double u = (fx - l.source.x()) / l.source.width();
+    const double v = (fy - l.source.y()) / l.source.height();
+    constexpr double kEdge = 1e-6;
+    if (u < -kEdge || u > 1 + kEdge || v < -kEdge || v > 1 + kEdge) return std::nullopt;
+    if (l.radius > 0 && l.rect.width() > 0 && l.rect.height() > 0) {
+        // Rounded corners: outside the corner's arc is not shown.
+        const double px = u * l.rect.width(), py = v * l.rect.height(), r = l.radius;
+        const double cx = std::clamp(px, r, l.rect.width() - r), cy = std::clamp(py, r, l.rect.height() - r);
+        if ((px - cx) * (px - cx) + (py - cy) * (py - cy) > r * r * (1 + 1e-6)) return std::nullopt;
+    }
+    return map(u, v);
 }
 
 } // namespace canawesome::render

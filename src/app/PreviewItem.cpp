@@ -11,6 +11,7 @@
 #include "canawesome/render/Layout.hpp"
 
 #include "canawesome/plugins/CursorShapes.hpp"
+#include "canawesome/render/MouseActions.hpp"
 #include "canawesome/plugins/CaptionShapes.hpp"
 #include "canawesome/plugins/LookShapes.hpp"
 #include "canawesome/render/Blur.hpp"
@@ -436,25 +437,48 @@ private:
         if (shapes_ != nullptr) log.shapeDrawCalls = shapes_->lastDrawCalls();
     }
 
-    // Recorded cursors, under the callouts.
+    // Mouse actions over their screen clips, under the callouts.
     void addCursors(PreviewItem* item, std::int64_t t, QPointF origin, double unit)
     {
         cursorShapes_.clear();
+        if (item->cursorClips_.empty()) return;
         std::vector<plugins::CursorSprite> sprites;
+        // The screen clips on the timeline, as the pictures are placed (hidden ones are not among them).
+        std::map<QString, render::MouseHost> hosts;
+        for (const auto& place : item->placements_) {
+            render::MouseHost h;
+            h.slot = static_cast<std::size_t>(std::max(place.track, 0));
+            h.startNs = place.startNs;
+            h.inNs = place.inNs;
+            h.durationNs = place.durationNs;
+            h.speed = place.speed;
+            h.transitionIn = place.transitionIn;
+            h.transitionInNs = place.transitionInNs;
+            h.extendNs = place.extendNs;
+            h.transitionOut = place.transitionOut;
+            h.exitType = place.exitType;
+            h.exitNs = place.exitNs;
+            h.keyframes = &place.keyframes;
+            h.crop = place.crop;
+            h.shape = place.shape;
+            hosts.emplace(place.clipId, std::move(h));
+        }
+        std::vector<const render::MouseHost*> on;
         for (const auto& c : item->cursorClips_) {
             if (!c.style.show || t < c.startNs || t >= c.startNs + c.durationNs) continue;
-            const core::Micros rt = (c.inNs + static_cast<std::int64_t>(static_cast<double>(t - c.startNs) * c.speed)) / 1000;
-            render::Layer placed = render::placeTrack(static_cast<std::size_t>(std::max(c.slot, 0)), QSizeF(core::kCanvasWidth, core::kCanvasHeight));
-            if (!c.keyframes.empty()) render::applyMotion(placed, core::motionAt(c.keyframes, rt), 1.0);
-            const QRectF r = render::pictureRect(placed, c.path->aspect);
+            on.clear();
+            for (const QString& id : c.hosts)
+                if (const auto it = hosts.find(id); it != hosts.end()) on.push_back(&it->second);
+            if (on.empty() && !c.hosts.empty()) continue; // its screen clips are all hidden
+            const std::int64_t rtNs = render::mouseSourceNs(c.startNs, c.inNs, c.speed, t);
+            const plugins::CursorPlacement place = render::placeMouse(on, t, c.path->aspect);
+            if (!place.map) continue;
+            const core::Micros rt = rtNs / 1000;
             const core::CursorState cursor = core::cursorAt(*c.path, rt, c.style.smooth);
             const auto rings = core::clickRingsAt(*c.path, rt);
-            plugins::appendCursorShapes(cursorShapes_, cursor, rings, c.style,
-                                        static_cast<float>(r.x()), static_cast<float>(r.y()), static_cast<float>(r.width()),
-                                        static_cast<float>(r.height()), 0.0);
+            plugins::appendCursorShapes(cursorShapes_, cursor, rings, core::clickRingsAt(*c.path, rt, true), c.style, place);
             sprites.clear();
-            plugins::appendCursorSprites(sprites, cursor, rings, c.style, static_cast<double>(t - c.startNs) / 1e9, static_cast<float>(r.x()),
-                                         static_cast<float>(r.y()), static_cast<float>(r.width()), static_cast<float>(r.height()), 0.0);
+            plugins::appendCursorSprites(sprites, cursor, rings, c.style, static_cast<double>(t - c.startNs) / 1e9, place);
             render::addSpriteLayers(layers_, sprites, sprites_, origin, unit, c.track);
         }
         if (!cursorShapes_.empty()) shapeList_.insert(shapeList_.begin(), cursorShapes_.begin(), cursorShapes_.end());
@@ -591,7 +615,7 @@ void PreviewItem::setCursors(const QVariantList& cursors)
         CursorClip c;
         c.path = it->second;
         c.track = m.value(QStringLiteral("track")).toInt();
-        c.slot = m.value(QStringLiteral("slot"), c.track).toInt();
+        for (const QVariant& h : m.value(QStringLiteral("hosts")).toList()) c.hosts.push_back(h.toString());
         c.startNs = ns(m.value(QStringLiteral("start")));
         c.inNs = ns(m.value(QStringLiteral("in")));
         c.durationNs = ns(m.value(QStringLiteral("duration")));
@@ -604,11 +628,15 @@ void PreviewItem::setCursors(const QVariantList& cursors)
         c.style.spotlight = m.value(QStringLiteral("spotlight"), false).toBool();
         core::CursorStyle::parseHex(m.value(QStringLiteral("cursorColor")).toString().toStdString(), c.style.cursorRgb);
         core::CursorStyle::parseHex(m.value(QStringLiteral("clickColor")).toString().toStdString(), c.style.clickRgb);
+        core::CursorStyle::parseHex(m.value(QStringLiteral("rightClickColor")).toString().toStdString(), c.style.rightRgb);
+        c.style.rightClicks = m.value(QStringLiteral("rightClicks"), true).toBool();
+        if (const std::string shape = m.value(QStringLiteral("cursorShape")).toString().toStdString(); core::knownShape(shape, false)) c.style.cursorShape = shape;
+        if (const std::string shape = m.value(QStringLiteral("clickShape")).toString().toStdString(); core::knownShape(shape, true)) c.style.clickShape = shape;
+        if (const std::string shape = m.value(QStringLiteral("rightClickShape")).toString().toStdString(); core::knownShape(shape, true)) c.style.rightShape = shape;
         c.style.cursorImage = m.value(QStringLiteral("cursorImage")).toString().toStdString();
         c.style.clickImage = m.value(QStringLiteral("clickImage")).toString().toStdString();
         // A muted track's clicks are silent too.
         c.style.clickSound = m.value(QStringLiteral("clickSound"), false).toBool() && !m.value(QStringLiteral("muted"), false).toBool();
-        c.keyframes = keyframesFrom(m.value(QStringLiteral("keyframes")));
         cursorClips_.push_back(std::move(c));
     }
     // Click sounds go into the mix.

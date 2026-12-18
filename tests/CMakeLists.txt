@@ -10,7 +10,7 @@ FetchContent_Declare(Catch2
     FIND_PACKAGE_ARGS 3)
 FetchContent_MakeAvailable(Catch2)
 
-add_executable(canawesome_tests core/BuildInfoTest.cpp core/CommandBusTest.cpp core/TimelineTest.cpp core/ZoomTest.cpp core/AutoZoomTest.cpp core/CursorTest.cpp core/CaptionsTest.cpp core/TranscribeTest.cpp core/JournalTest.cpp core/RpcTest.cpp core/McpTest.cpp capture/FrameStatsTest.cpp capture/DesktopRegionTest.cpp
+add_executable(canawesome_tests core/BuildInfoTest.cpp core/CommandBusTest.cpp core/TimelineTest.cpp core/ZoomTest.cpp core/AutoZoomTest.cpp core/CursorTest.cpp core/MouseTrackTest.cpp core/CaptionsTest.cpp core/TranscribeTest.cpp core/JournalTest.cpp core/RpcTest.cpp core/McpTest.cpp capture/FrameStatsTest.cpp capture/DesktopRegionTest.cpp
     media/AudioSyncTest.cpp media/FramePtsTest.cpp media/FrameSourceTest.cpp media/LimiterTest.cpp media/AudioMixerTest.cpp media/DenoiserTest.cpp media/PaletteTest.cpp media/GifWriterTest.cpp media/SoundEditTest.cpp plugins/PluginTest.cpp recorder/SessionTest.cpp)
 target_link_libraries(canawesome_tests PRIVATE CanAwesome::core CanAwesome::capture CanAwesome::media CanAwesome::plugins CanAwesome::transcribe CanAwesome::recorder
     Catch2::Catch2WithMain)
@@ -32,6 +32,11 @@ if(TARGET Qt6::Core)
     target_link_libraries(canawesome_tests PRIVATE Qt6::Network)
     target_include_directories(canawesome_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app)
     target_link_libraries(canawesome_tests PRIVATE Qt6::Core Qt6::CorePrivate)
+    # Where mouse actions are drawn over their screen clip (render's layout maths, header-only).
+    if(TARGET CanAwesome::render)
+        target_sources(canawesome_tests PRIVATE app/MouseActionsTest.cpp)
+        target_link_libraries(canawesome_tests PRIVATE CanAwesome::render)
+    endif()
 endif()
 # Before test discovery, which runs the executable: on a fresh Windows build nothing else has put the
 # FFmpeg DLLs next to it yet.

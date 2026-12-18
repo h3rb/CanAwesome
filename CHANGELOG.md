@@ -5,6 +5,8 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 ## [Unreleased]
 
 ### Added
+- A recording's mouse actions (cursor, clicks and right clicks) sit on a mouse track of their own, linked to the recording, and follow it on the picture wherever it is moved, scaled, turned, flipped or cropped, even when unlinked to slide them in time. Clicks and right clicks show as ticks along the mouse clip. Projects made before this get their mouse tracks when opened.
+- Choose the cursor's shape (arrow, pointing hand, dot, ring, crosshair) and colour, and the shape and colour of the mark at each click and each right click (ring, ripple, burst, square, dot, or a small mouse with that button lit). Right clicks are marked now, in blue by default.
 - The audio editor: a window of its own (**Audio editor** at the top, or right-click a sound in the Media palette) for recording and editing sound on a waveform. Record from several microphones and computer sound at once into one take, with a level and pan for each; zoom in to single samples; cut, copy, paste, mix paste, crop, silence and duplicate, with crossfaded splices and full undo. 48 effects and generators with preview: compressor, limiter, noise gate, loudness normalize, EQ and filters, echo, tempo-synced delay, reverb, chorus, flanger, phaser, tremolo, wah-wah, tempo and pitch change, noise reduction, tones, noise and click tracks. Find the tempo and beats, snap to them, and slice a loop into one file per beat. Saves to the project's media or a file as WAV, FLAC, MP3, Ogg Vorbis, Opus, M4A (AAC or Apple Lossless) or AIFF.
 - Sound effects on timeline clips: the audio editor's effects (reverb, echo, delay, EQ, compressor, chorus, noise reduction and more) are in **Modifiers** under **Sound**. Drop one on a clip with sound, then set it, reorder it, turn it off or remove it with **Effects…** under the timeline. They are heard in the preview and in exports.
 - The **Open Sound Editor…** button in the Media palette. In the audio editor, the **Sources** tab comes first and groups what you can record from: speakers and mixes, other inputs, microphones, then webcams.
@@ -43,6 +45,7 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 
 ### Fixed
 
+- The cursor in a window recording sat a few pixels off across (up and down was right): the window's invisible resize borders were recorded with it. They are cut away now, so the picture and the cursor line up.
 - MP4 export and recording work on a PC without a hardware video encoder (a virtual machine, a remote desktop, an older or basic graphics card): CanAwesome encodes in software instead, with Windows' own H.264 encoder or OpenH264. It is slower than a graphics card's encoder, and a recording at a high frame rate may drop frames, but nothing refuses. The export message names the encoder, marked "(software)". HEVC still needs a hardware encoder or Windows' HEVC Video Extensions.
 - On a PC whose graphics have no hardware video encoder (such as a virtual machine), recording now reports that instead of failing with an unknown error.
 - The region picker opened on the main display whichever display was chosen.

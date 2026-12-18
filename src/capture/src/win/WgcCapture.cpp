@@ -83,6 +83,27 @@ winrt::com_ptr<ID3D11Device> createDevice()
     return device;
 }
 
+// The part of a captured window's frame that is the window people see. Windows.Graphics.Capture can hand over
+// the whole window rectangle, invisible resize borders included (about 7 px on the left, the right and the
+// bottom on Windows 10 and 11, none on top), while the recorder places the window, and so the recorded cursor,
+// by its visible bounds (DWMWA_EXTENDED_FRAME_BOUNDS). Left in, those borders pushed the picture sideways
+// against the cursor by up to their width (and squeezed it a little), which showed as a cursor a few pixels
+// off across but right up and down. The whole frame when it already is the visible part, or mid-resize.
+Rect visibleWindowPart(HWND hwnd, int frameWidth, int frameHeight)
+{
+    const Rect whole{0, 0, frameWidth, frameHeight};
+    RECT window{}, visible{};
+    if (!GetWindowRect(hwnd, &window) || FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &visible, sizeof(visible))))
+        return whole;
+    if (window.right - window.left != frameWidth || window.bottom - window.top != frameHeight) return whole;
+    const int x0 = std::clamp(static_cast<int>(visible.left - window.left), 0, frameWidth);
+    const int y0 = std::clamp(static_cast<int>(visible.top - window.top), 0, frameHeight);
+    const int x1 = std::clamp(static_cast<int>(visible.right - window.left), x0, frameWidth);
+    const int y1 = std::clamp(static_cast<int>(visible.bottom - window.top), y0, frameHeight);
+    if (x1 - x0 < 2 || y1 - y0 < 2) return whole;
+    return Rect{x0, y0, x1 - x0, y1 - y0};
+}
+
 class WgcCapture final : public ScreenCapture {
 public:
     WgcCapture()
@@ -332,11 +353,14 @@ private:
         out.kind = NativeKind::D3D11Texture;
         out.texture = texture.get();
         out.crop = Rect{0, 0, out.width, out.height};
+        if (options_.kind == TargetKind::Window) out.crop = visibleWindowPart(reinterpret_cast<HWND>(options_.window), out.width, out.height);
         if (!options_.region.empty()) {
-            const int x0 = std::clamp(options_.region.x, 0, out.width);
-            const int y0 = std::clamp(options_.region.y, 0, out.height);
-            const int x1 = std::clamp(options_.region.x + options_.region.width, x0, out.width);
-            const int y1 = std::clamp(options_.region.y + options_.region.height, y0, out.height);
+            // A region of a window is counted from its visible top-left, as the recorder places it.
+            const Rect base = out.crop;
+            const int x0 = base.x + std::clamp(options_.region.x, 0, base.width);
+            const int y0 = base.y + std::clamp(options_.region.y, 0, base.height);
+            const int x1 = base.x + std::clamp(options_.region.x + options_.region.width, x0 - base.x, base.width);
+            const int y1 = base.y + std::clamp(options_.region.y + options_.region.height, y0 - base.y, base.height);
             out.crop = Rect{x0, y0, x1 - x0, y1 - y0};
         }
         onFrame_(out);

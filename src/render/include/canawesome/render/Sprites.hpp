@@ -6,6 +6,7 @@
 #include "canawesome/plugins/CursorShapes.hpp"
 #include "canawesome/render/Compositor.hpp"
 
+#include <cmath>
 #include <QPointF>
 
 #include <map>
@@ -72,11 +73,15 @@ inline void addSpriteLayers(std::vector<Layer>& layers, const std::vector<plugin
         auto f = frames.frameAt(s.path, s.seconds);
         if (f == nullptr || f->height <= 0) continue;
         const double h = s.h * unit, w = h * f->width / f->height;
-        const double x = origin.x() + s.x * unit - (s.centred ? w / 2 : 0);
-        const double y = origin.y() + s.y * unit - (s.centred ? h / 2 : 0);
+        // Its centre: on the point, or half its size down and right of it, turned with it about the point.
+        const double turn = s.rotation * 3.14159265358979323846 / 180.0;
+        const double dx = s.centred ? 0 : w / 2, dy = s.centred ? 0 : h / 2;
+        const double cx = origin.x() + s.x * unit + dx * std::cos(turn) - dy * std::sin(turn);
+        const double cy = origin.y() + s.y * unit + dx * std::sin(turn) + dy * std::cos(turn);
         Layer l;
         l.frame = std::move(f);
-        l.rect = QRectF(x, y, w, h);
+        l.rect = QRectF(cx - w / 2, cy - h / 2, w, h);
+        l.rotationDeg = s.rotation;
         l.opacity = s.opacity;
         l.track = track;
         layers.push_back(std::move(l));

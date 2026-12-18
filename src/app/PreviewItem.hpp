@@ -57,7 +57,7 @@ class PreviewItem : public QQuickRhiItem {
     Q_PROPERTY(QVariantList filters READ filters WRITE setFilters NOTIFY filtersChanged)
     // The zoom track (ProjectController.zooms): [{start, duration, scale, x, y, ease}], seconds and canvas units.
     Q_PROPERTY(QVariantList zooms READ zooms WRITE setZooms NOTIFY zoomsChanged)
-    // Recorded cursors to draw (ProjectController.cursors): [{log, track, start, in, duration, show, scale, smooth, clickRings}].
+    // Mouse clips to draw (ProjectController.cursors): [{log, track, hosts, start, in, duration, show, scale, smooth, ...}].
     Q_PROPERTY(QVariantList cursors READ cursors WRITE setCursors NOTIFY cursorsChanged)
     // Captions (ProjectController.captions): [{start, duration, text}], drawn at the bottom, never zoomed.
     Q_PROPERTY(QVariantList captions READ captions WRITE setCaptions NOTIFY captionsChanged)
@@ -291,13 +291,13 @@ private:
     struct CursorClip {
         std::shared_ptr<const core::CursorPath> path;
         int track = 0;
-        int slot = 0; // where its picture is placed (core::placementSlot)
         std::int64_t startNs = 0;
         std::int64_t inNs = 0;
         std::int64_t durationNs = 0;
         double speed = 1.0;
         core::CursorStyle style;
-        std::vector<core::Keyframe> keyframes{}; // the clip's, so the cursor moves with its picture
+        // The screen clips it is drawn over, best first (core::mouseHosts).
+        std::vector<QString> hosts;
     };
     std::vector<CursorClip> cursorClips_; // read by the renderer while the GUI thread is blocked
     std::map<QString, std::shared_ptr<const core::CursorPath>> cursorLogs_; // parsed once per file
