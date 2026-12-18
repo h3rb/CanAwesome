@@ -22,6 +22,7 @@
 
 #include "canawesome/core/CursorFollow.hpp"
 #include "canawesome/plugins/CursorShapes.hpp"
+#include "canawesome/render/MouseActions.hpp"
 #include "canawesome/plugins/CaptionShapes.hpp"
 #include "canawesome/plugins/LookShapes.hpp"
 #include "canawesome/plugins/Plugin.hpp"
@@ -318,10 +319,38 @@ ExportResult exportTimeline(const std::vector<ExportClip>& clips, const ExportOp
     std::vector<FilterClip> filterClips;
     std::vector<BlurRegion> blurRegions;
     std::vector<plugins::Shape> captionShapes;
+    std::vector<std::size_t> mouseClips; // a recording's mouse actions, drawn over its screen clip
+    // Every screen clip a mouse clip may follow, those outside the exported part too (a mouse clip moved away
+    // from its screen clip is drawn where that one is at its nearest moment).
+    std::map<std::string, MouseHost> mouseHosts;
+    for (const auto& c : clips) {
+        if (!c.plugin.empty() || !c.video || c.id.empty()) continue;
+        MouseHost h;
+        h.id = c.id;
+        h.slot = c.placeSlot();
+        h.startNs = c.startNs;
+        h.inNs = c.inNs;
+        h.durationNs = c.durationNs;
+        h.speed = c.speed;
+        h.transitionIn = c.transitionIn;
+        h.transitionInNs = c.transitionInNs;
+        h.extendNs = c.extendNs;
+        h.transitionOut = c.transitionOut;
+        h.exitType = c.exitType;
+        h.exitNs = c.exitNs;
+        h.keyframes = &c.keyframes;
+        h.crop = c.crop;
+        h.shape = c.shape;
+        mouseHosts.emplace(c.id, std::move(h));
+    }
     for (std::size_t i = 0; i < clips.size(); ++i) {
         const auto& c = clips[i];
         if (c.durationNs <= 0 || c.startNs + c.durationNs <= options.fromNs || c.startNs >= endNs) continue;
         if (c.plugin == "zoom") continue; // zooms come in options.zooms
+        if (c.plugin == "mouse") {
+            mouseClips.push_back(i);
+            continue;
+        }
         if (c.plugin == "filter") { // full-screen filters (Effects.hpp)
             filterClips.push_back({c.track, c.startNs, c.durationNs, core::Json::parse(c.paramsJson, nullptr, false)});
             continue;
@@ -358,12 +387,18 @@ ExportResult exportTimeline(const std::vector<ExportClip>& clips, const ExportOp
     std::map<std::string, std::shared_ptr<const core::CursorPath>> cursorPaths;
     std::map<std::size_t, std::shared_ptr<const core::CursorPath>> clipCursors;
     std::map<std::size_t, std::shared_ptr<const core::CursorPath>> followCursors; // drawn or not
+    std::map<std::size_t, std::vector<const MouseHost*>> clipHosts;
     const bool follow = options.fill && options.followCursor;
     std::vector<std::int64_t> clickNs; // click sounds, on the timeline
     const bool sound = options.audio && !gif && !still;
-    for (std::size_t i : videoClips) {
+    for (std::size_t i : mouseClips) {
         const auto& c = clips[i];
-        const bool ticks = sound && c.cursor.clickSound && c.audio;
+        auto& hosts = clipHosts[i];
+        for (const std::string& id : c.hosts)
+            if (const auto it = mouseHosts.find(id); it != mouseHosts.end()) hosts.push_back(&it->second);
+        // Its screen clips all hidden: nothing to draw it over.
+        if (hosts.empty() && !c.hosts.empty()) continue;
+        const bool ticks = sound && c.cursor.clickSound && !c.muted;
         if (c.cursorLog.empty() || (!c.cursor.show && !ticks && !follow)) continue;
         auto [it, fresh] = cursorPaths.try_emplace(c.cursorLog);
         if (fresh) {
@@ -516,12 +551,11 @@ ExportResult exportTimeline(const std::vector<ExportClip>& clips, const ExportOp
             const core::Micros rt = c.sourceNs(t) / 1000;
             const core::CursorState cursor = core::cursorAt(*path, rt, std::max(c.cursor.smooth, 0.3));
             if (!cursor.visible) continue;
-            Layer placed = placeTrack(c.placeSlot(), QSizeF(core::kCanvasWidth, core::kCanvasHeight));
-            if (!c.keyframes.empty()) applyMotion(placed, core::motionAt(c.keyframes, rt), 1.0);
-            // The recording sits in its layer at its own shape, centred (as plugins::appendCursorShapes maps it).
-            const QRectF r = pictureRect(placed, path->aspect);
-            const double cx = r.x() + cursor.x / core::kCanvasWidth * r.width();
-            const double cy = r.y() + cursor.y / core::kCanvasHeight * r.height();
+            // Where it is drawn over its screen clip, however that is placed.
+            const plugins::CursorPlacement place = placeMouse(clipHosts[i], t, path->aspect);
+            float px = 0, py = 0;
+            if (!place.map || !place.map(cursor.x, cursor.y, px, py)) continue;
+            const double cx = px, cy = py;
             const core::ZoomView view = core::zoomViewAt(options.zooms, t);
             fx = (cx - view.x) / view.w;
             fy = (cy - view.y) / view.h;
@@ -553,6 +587,7 @@ ExportResult exportTimeline(const std::vector<ExportClip>& clips, const ExportOp
     int shapesTrack = 0;
     for (std::size_t i : videoClips) shapesTrack = std::max(shapesTrack, clips[i].track);
     for (const auto& o : overlays) shapesTrack = std::max(shapesTrack, clips[o.clip].track);
+    for (std::size_t i : mouseClips) shapesTrack = std::max(shapesTrack, clips[i].track);
     if (!filterClips.empty()) effects = std::make_unique<Effects>(rhi.get());
 
     for (std::int64_t step = 0; step < totalFrames * moments; ++step) {
@@ -607,22 +642,18 @@ ExportResult exportTimeline(const std::vector<ExportClip>& clips, const ExportOp
             if (l.frame != nullptr) layers.push_back(std::move(l));
         }
         shapes.clear();
-        // Cursors over their recordings, under the callouts.
+        // Mouse actions over their screen clips, under the callouts.
         for (const auto& [i, path] : clipCursors) {
             const auto& c = clips[i];
             if (t < c.startNs || t >= c.startNs + c.durationNs) continue;
             const core::Micros rt = c.sourceNs(t) / 1000;
-            Layer placed = placeTrack(c.placeSlot(), QSizeF(core::kCanvasWidth, core::kCanvasHeight));
-            if (!c.keyframes.empty()) applyMotion(placed, core::motionAt(c.keyframes, rt), 1.0);
-            const QRectF r = pictureRect(placed, path->aspect);
+            const plugins::CursorPlacement place = placeMouse(clipHosts[i], t, path->aspect);
+            if (!place.map) continue;
             const core::CursorState cursor = core::cursorAt(*path, rt, c.cursor.smooth);
             const auto rings = core::clickRingsAt(*path, rt);
-            plugins::appendCursorShapes(shapes, cursor, rings, c.cursor,
-                                        static_cast<float>(r.x()), static_cast<float>(r.y()), static_cast<float>(r.width()),
-                                        static_cast<float>(r.height()), 0.0);
+            plugins::appendCursorShapes(shapes, cursor, rings, core::clickRingsAt(*path, rt, true), c.cursor, place);
             std::vector<plugins::CursorSprite> sprites;
-            plugins::appendCursorSprites(sprites, cursor, rings, c.cursor, static_cast<double>(t - c.startNs) / 1e9, static_cast<float>(r.x()),
-                                         static_cast<float>(r.y()), static_cast<float>(r.width()), static_cast<float>(r.height()), 0.0);
+            plugins::appendCursorSprites(sprites, cursor, rings, c.cursor, static_cast<double>(t - c.startNs) / 1e9, place);
             addSpriteLayers(layers, sprites, spriteFrames, stage.topLeft(), stage.width() / core::kCanvasWidth, c.track);
         }
         for (const auto& o : overlays) {

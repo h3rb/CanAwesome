@@ -979,12 +979,19 @@ ApplicationWindow {
                 if (c.id === id) return c.clicks === true ? c : null
         return null
     }
-    // The selected clip when its recording saved the cursor ({id, show, scale, smooth, clickRings, ...}), else null.
+    // The mouse actions of the selected clip ({id, show, scale, smooth, clickRings, ...}): the selected mouse clip,
+    // or the one recorded with the selected screen clip; else null.
+    // The marks a click or right click can show (clip.set-cursor clickShape, rightClickShape).
+    readonly property var clickShapes: [{ id: "ring", label: qsTr("Ring") }, { id: "ripple", label: qsTr("Ripple") },
+                                        { id: "burst", label: qsTr("Burst") }, { id: "square", label: qsTr("Square") },
+                                        { id: "dot", label: qsTr("Dot") }, { id: "mouse", label: qsTr("Mouse") }]
     readonly property var selectedCursor: {
         const id = timeline.selectedClip
         if (id === "") return null
         for (const c of project.cursors)
             if (c.id === id) return c
+        for (const c of project.cursors)
+            if (c.hosts.length > 0 && c.hosts[0] === id) return c
         return null
     }
     // The selected clip when it is a video clip ({id, duration, transition, transitionDuration, ...}), else null.
@@ -3461,7 +3468,8 @@ ApplicationWindow {
                         Repeater {
                             model: [{ param: "show", key: "show", label: qsTr("Cursor"), tip: qsTr("Draw the recorded cursor") },
                                     { param: "smooth", key: "smooth", label: qsTr("Smooth"), tip: qsTr("Smooth the cursor's path (averaged over a quarter second)") },
-                                    { param: "clickRings", key: "clickRings", label: qsTr("Click rings"), tip: qsTr("Show a ring at each click") },
+                                    { param: "clickRings", key: "clickRings", label: qsTr("Clicks"), tip: qsTr("Show a mark at each click") },
+                                    { param: "rightClicks", key: "rightClicks", label: qsTr("Right clicks"), tip: qsTr("Show a mark at each right click") },
                                     { param: "highlight", key: "highlight", label: qsTr("Highlight"), tip: qsTr("Draw a soft yellow disc behind the pointer so viewers can find it") },
                                     { param: "spotlight", key: "spotlight", label: qsTr("Spotlight"), tip: qsTr("Dim the picture except a circle round the pointer") },
                                     { param: "clickSound", key: "clickSound", label: qsTr("Click sound"), tip: qsTr("Add a click to the sound at each mouse click, in the preview and the export") }]
@@ -3481,38 +3489,77 @@ ApplicationWindow {
                                 ToolTip.text: modelData.tip
                             }
                         }
-                        // The arrow's and the clicks' colours, or a picture (PNG or animated GIF) in their place.
+                        // The pointer's, the clicks' and the right clicks' colours and shapes, or a picture (PNG or
+                        // animated GIF) in place of the pointer or the click marks.
                         Repeater {
-                            model: [{ what: "cursor", label: qsTr("Arrow"), colorKey: "cursorColor", imageKey: "cursorImage",
-                                      back: qsTr("Back to the arrow"), tip: qsTr("The pointer's colour, or a picture (PNG or animated GIF) in its place, its top-left corner on the pointer") },
-                                    { what: "click", label: qsTr("Clicks"), colorKey: "clickColor", imageKey: "clickImage",
-                                      back: qsTr("Back to rings"), tip: qsTr("The click rings' and highlight's colour, or a picture (PNG or animated GIF) shown at each click") }]
+                            model: [{ what: "cursor", label: qsTr("Pointer"), colorKey: "cursorColor", imageKey: "cursorImage", shapeKey: "cursorShape",
+                                      shapes: [{ id: "arrow", label: qsTr("Arrow") }, { id: "hand", label: qsTr("Hand") }, { id: "dot", label: qsTr("Dot") },
+                                               { id: "ring", label: qsTr("Ring") }, { id: "crosshair", label: qsTr("Crosshair") }],
+                                      back: qsTr("Back to a shape"), tip: qsTr("The pointer's shape and colour, or a picture (PNG or animated GIF) in its place, its top-left corner on the pointer") },
+                                    { what: "click", label: qsTr("Clicks"), colorKey: "clickColor", imageKey: "clickImage", shapeKey: "clickShape",
+                                      shapes: window.clickShapes,
+                                      back: qsTr("Back to a shape"), tip: qsTr("The mark at each click (and the highlight): its shape and colour, or a picture (PNG or animated GIF)") },
+                                    { what: "right", label: qsTr("Right clicks"), colorKey: "rightClickColor", imageKey: "", shapeKey: "rightClickShape",
+                                      shapes: window.clickShapes,
+                                      back: "", tip: qsTr("The mark at each right click: its shape and colour") }]
                             delegate: ToolButton {
                                 id: styleButton
                                 required property var modelData
                                 objectName: "cursorStyle_" + modelData.what
                                 enabled: window.selectedCursor !== null && window.selectedCursor.show
                                 readonly property string colour: window.selectedCursor !== null ? (window.selectedCursor[modelData.colorKey] || "#ffffff") : "#ffffff"
-                                readonly property string picture: window.selectedCursor !== null ? (window.selectedCursor[modelData.imageKey] || "") : ""
-                                text: modelData.label + (picture !== "" ? qsTr(": picture") : "") + " ▾"
+                                readonly property string picture: window.selectedCursor !== null && modelData.imageKey !== "" ? (window.selectedCursor[modelData.imageKey] || "") : ""
+                                readonly property string shape: window.selectedCursor !== null ? (window.selectedCursor[modelData.shapeKey] || "") : ""
+                                function shapeLabel() {
+                                    for (const s of modelData.shapes)
+                                        if (s.id === shape) return s.label
+                                    return ""
+                                }
+                                text: modelData.label + (picture !== "" ? qsTr(": picture") : shape !== "" ? ": " + shapeLabel() : "") + " ▾"
                                 icon.source: Ui.icon("colour")
                                 icon.color: picture !== "" ? Ui.iconColor : colour
                                 display: AbstractButton.TextBesideIcon
                                 onClicked: styleMenu.popup()
                                 ToolTip.visible: hovered && !styleMenu.visible
                                 ToolTip.text: modelData.tip
+                                function set(key, value) {
+                                    const a = { clip: window.selectedCursor.id }
+                                    a[key] = value
+                                    project.run("clip.set-cursor", a)
+                                }
                                 Menu {
                                     id: styleMenu
+                                    Menu {
+                                        title: qsTr("Shape")
+                                        Repeater {
+                                            model: styleButton.modelData.shapes
+                                            delegate: MenuItem {
+                                                required property var modelData
+                                                objectName: "cursorShape_" + styleButton.modelData.what + "_" + modelData.id
+                                                text: modelData.label
+                                                checkable: true
+                                                checked: styleButton.picture === "" && styleButton.shape === modelData.id
+                                                onTriggered: {
+                                                    // A shape chosen while a picture is in its place takes over from the picture.
+                                                    if (styleButton.picture !== "") styleButton.set(styleButton.modelData.imageKey, "")
+                                                    styleButton.set(styleButton.modelData.shapeKey, modelData.id)
+                                                }
+                                            }
+                                        }
+                                    }
                                     MenuItem { text: qsTr("Colour…"); onTriggered: styleColour.open() }
-                                    MenuItem { text: qsTr("Picture…"); onTriggered: stylePicture.open() }
+                                    MenuItem {
+                                        text: qsTr("Picture…")
+                                        visible: styleButton.modelData.imageKey !== ""
+                                        height: visible ? implicitHeight : 0
+                                        onTriggered: stylePicture.open()
+                                    }
                                     MenuItem {
                                         text: styleButton.modelData.back
+                                        visible: styleButton.modelData.imageKey !== ""
+                                        height: visible ? implicitHeight : 0
                                         enabled: styleButton.picture !== ""
-                                        onTriggered: {
-                                            const a = { clip: window.selectedCursor.id }
-                                            a[styleButton.modelData.imageKey] = ""
-                                            project.run("clip.set-cursor", a)
-                                        }
+                                        onTriggered: styleButton.set(styleButton.modelData.imageKey, "")
                                     }
                                 }
                                 ColorDialog {
@@ -3521,19 +3568,14 @@ ApplicationWindow {
                                     onAccepted: {
                                         const c = selectedColor
                                         const hex = v => ("0" + Math.round(v * 255).toString(16)).slice(-2)
-                                        const a = { clip: window.selectedCursor.id }
-                                        a[styleButton.modelData.colorKey] = "#" + hex(c.r) + hex(c.g) + hex(c.b)
-                                        project.run("clip.set-cursor", a)
+                                        styleButton.set(styleButton.modelData.colorKey, "#" + hex(c.r) + hex(c.g) + hex(c.b))
                                     }
                                 }
                                 FileDialog {
                                     id: stylePicture
                                     nameFilters: [qsTr("Pictures (*.png *.gif *.webp)"), qsTr("All files (*)")]
-                                    onAccepted: {
-                                        const a = { clip: window.selectedCursor.id }
-                                        a[styleButton.modelData.imageKey] = decodeURIComponent(selectedFile.toString().replace(/^file:\/{2,3}/, ""))
-                                        project.run("clip.set-cursor", a)
-                                    }
+                                    onAccepted: styleButton.set(styleButton.modelData.imageKey,
+                                                                decodeURIComponent(selectedFile.toString().replace(/^file:\/{2,3}/, "")))
                                 }
                             }
                         }

@@ -10,6 +10,7 @@
 #include "Transcription.hpp"
 #include "Waveforms.hpp"
 
+#include <QDateTime>
 #include <QObject>
 #include <QHash>
 #include <QStringList>
@@ -23,6 +24,7 @@ class QSaveFile;
 
 #include <array>
 #include <atomic>
+#include <map>
 #include <optional>
 #include <functional>
 #include <thread>
@@ -344,6 +346,15 @@ private:
     // once after each change: dozens of bindings read them, and tracks() looks at files on disk for each clip.
     mutable std::array<std::optional<QVariantList>, 9> lists_;
     mutable std::optional<core::Project> rendered_;
+    // The clicks and right clicks (recording seconds) of each input log read so far, for the mouse clips' marks
+    // on the timeline; read again when the file changes.
+    struct LogClicks {
+        QDateTime modified;
+        QVariantList clicks;
+        QVariantList rightClicks;
+    };
+    mutable std::map<QString, LogClicks> logClicks_;
+    const LogClicks& clicksOf(const QString& log) const;
     void forgetLists() const
     {
         lists_.fill(std::nullopt);

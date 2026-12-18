@@ -543,6 +543,7 @@ Rectangle {
     function trackTakes(kind, plugin) {
         if (kind === "composite") return false
         if (plugin === "zoom" || plugin === "caption" || plugin === "filter") return kind === plugin
+        if (plugin === "mouse" || kind === "mouse") return plugin === "mouse" && kind === "mouse"
         if (plugin === "group") return kind === "video" || kind === "audio" || kind === "overlay"
         if (plugin !== "") return kind === "overlay"
         return kind === "video" || kind === "audio"
@@ -753,7 +754,7 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 2
                     readonly property bool canHide: row.modelData.kind !== "audio" && row.modelData.kind !== "composite"
-                    readonly property bool canMute: row.modelData.kind === "video" || row.modelData.kind === "audio"
+                    readonly property bool canMute: row.modelData.kind === "video" || row.modelData.kind === "audio" || row.modelData.kind === "mouse"
                     Repeater {
                         model: [
                             { key: "hidden", shown: toggles.canHide, icon: "👁", tipOn: qsTr("Hide this track in the preview and the export"),
@@ -874,13 +875,16 @@ Rectangle {
                         readonly property bool captionClip: modelData.plugin === "caption"
                         // Filters in rose.
                         readonly property bool filterClip: modelData.plugin === "filter"
-                        color: groupClip ? (busy ? "#3f9a62" : selected ? "#368a56" : "#2b6e45")
+                        // Mouse actions in slate, their clicks and right clicks marked along them.
+                        readonly property bool mouseClip: modelData.plugin === "mouse"
+                        color: mouseClip ? (busy ? "#5b6b84" : selected ? "#52617a" : "#3d4a5f")
+                             : groupClip ? (busy ? "#3f9a62" : selected ? "#368a56" : "#2b6e45")
                              : zoomClip ? (busy ? "#1fb5a8" : selected ? "#17988d" : "#117a71")
                              : filterClip ? (busy ? "#e0527f" : selected ? "#cc3f6c" : "#a8325a")
                              : captionClip ? (busy ? "#9a6ee0" : selected ? "#8a5cd4" : "#6c43b0")
                              : callout ? (busy ? "#d99a1e" : selected ? "#c98a12" : "#a36f0c")
                                        : (busy ? "#4f7fd8" : selected ? "#4a72c0" : "#3a5f9f")
-                        border.color: selected ? "#f4f4f5" : groupClip ? "#6ee7a0" : zoomClip ? "#2dd4bf" : filterClip ? "#fb7aa5" : captionClip ? "#b794f4" : callout ? "#f0b93a" : "#6b93e0"
+                        border.color: selected ? "#f4f4f5" : mouseClip ? "#94a3b8" : groupClip ? "#6ee7a0" : zoomClip ? "#2dd4bf" : filterClip ? "#fb7aa5" : captionClip ? "#b794f4" : callout ? "#f0b93a" : "#6b93e0"
                         border.width: selected ? 2 : 1
                         // A hidden track's clips are dimmed.
                         opacity: (move.active && trackOffset !== 0 ? 0.85 : 1) * (row.modelData.hidden ? 0.4 : 1)
@@ -895,6 +899,27 @@ Rectangle {
                         // Pinned to the timeline: it is not moved, and its start is not trimmed.
                         readonly property bool timePinned: modelData.timePinned === true
 
+                        // A mouse clip's clicks (yellow) and right clicks (blue) as ticks where they fall in it.
+                        Repeater {
+                            id: clickMarks
+                            readonly property var clipData: clip.modelData
+                            readonly property real clipHeight: clip.height
+                            model: !clip.mouseClip || row.collapsed ? []
+                                 : (clip.modelData.clickTimes || []).map(t => ({ t: t, right: false }))
+                                       .concat((clip.modelData.rightClickTimes || []).map(t => ({ t: t, right: true })))
+                            delegate: Rectangle {
+                                required property var modelData
+                                readonly property real at: clickMarks.clipData.freeze ? -1 : (modelData.t - clickMarks.clipData.in) / (clickMarks.clipData.speed || 1)
+                                visible: at >= 0 && at <= clickMarks.clipData.duration
+                                x: at * strip.pxPerSecond - width / 2
+                                y: modelData.right ? clickMarks.clipHeight * 0.5 : 3
+                                z: 2
+                                width: 2
+                                height: clickMarks.clipHeight * 0.5 - 3
+                                color: modelData.right ? "#5aa9ff" : "#ffc733"
+                                opacity: 0.85
+                            }
+                        }
                         // Keyframes as small diamonds along the bottom edge, where they fall in the clip.
                         Repeater {
                             id: keyMarks

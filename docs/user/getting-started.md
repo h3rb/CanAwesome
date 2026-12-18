@@ -114,9 +114,10 @@ Each of these is added at the playhead for 3 seconds, on a track of its own, and
 
 - **Zoom** (Z) adds a zoom clip: drag its box on the preview to choose what fills the frame. Zooms that touch pan from one to the next.
 - A recording made with CanAwesome knows where you clicked. Select it and press **Auto zoom** to zoom in on each click.
-- The recorded cursor is drawn smoothly, with rings on clicks. The recording's settings (**Cursor**, **Smooth**, **Click rings**) turn each of those off.
+- A recording's mouse actions (the cursor, clicks and right clicks) arrive on a **mouse track** of their own, just above the recording, linked to it: moving, trimming, splitting or deleting one does the same to the other. The cursor stays on its recording wherever that is moved, scaled, turned or cropped, even after you unlink the two to slide the mouse actions in time. Clicks show as yellow ticks and right clicks as blue ticks along the mouse clip.
+- The cursor is drawn smoothly, with a mark at each click and right click. Select the mouse clip, or its recording, for **Cursor**, **Smooth**, **Clicks**, **Right clicks**, **Highlight**, **Spotlight** and **Click sound**. Hide or mute the mouse track to leave the cursor or its click sounds out. Deleted by mistake? `clip.add-mouse` brings it back.
 - **Key callouts** shows the keyboard shortcuts pressed in a recording (such as Ctrl + S) as key caps, and the buttons pressed on an Xbox or other XInput game controller (A, B, LT, D-pad ↑). Buttons pressed less than a quarter second apart show together as a combo, such as "A B LT". With two or more controllers, each is labelled P1, P2 and so on. Typing is never recorded.
-- **Arrow ▾** and **Clicks ▾**, on a selected recording, change the pointer's colour and the click rings' colour, or put a picture of your own (PNG or animated GIF) in their place.
+- **Pointer ▾**, **Clicks ▾** and **Right clicks ▾** set each one's shape and colour. The pointer can be an arrow, a pointing hand, a dot, a ring or a crosshair; a click or right click can show a ring, a ripple, a burst, a square, a dot or a small mouse with that button lit. The pointer and the click mark can also be a picture of your own (PNG or animated GIF).
 
 ### Motion
 
