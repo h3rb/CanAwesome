@@ -23,8 +23,11 @@ void SourceLevels::setSources(const QStringList& ids)
         for (const QString& id : ids) list.push_back(id.toStdString());
         listener_->listen(std::move(list));
     }
-    if (ids.isEmpty()) timer_.stop();
-    else timer_.start();
+    if (ids.isEmpty()) {
+        timer_.stop();
+    } else {
+        timer_.start();
+    }
     emit sourcesChanged();
     poll();
 }

@@ -120,7 +120,7 @@ std::vector<AudioLevels::Level> AudioLevels::levels() const
 
 void AudioLevels::run()
 {
-    const Apartment apartment;
+    [[maybe_unused]] const Apartment apartment; // empty outside Windows
     struct Open {
         std::shared_ptr<Source> source;
         std::unique_ptr<AudioCapture> capture; // null when it could not be opened
