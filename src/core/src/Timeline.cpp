@@ -18,6 +18,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <map>
 #include <set>
@@ -80,7 +81,10 @@ void place(Track& t, Clip c)
     const bool caption = c.plugin == "caption";
     const bool filter = c.plugin == "filter";
     const bool group = c.plugin == kGroupPlugin;
-    const bool plugin = !c.plugin.empty() && !zoom && !caption && !filter && !group;
+    const bool mouse = c.plugin == kMousePlugin;
+    const bool plugin = !c.plugin.empty() && !zoom && !caption && !filter && !group && !mouse;
+    if (mouse && t.kind != "mouse") refuse("mouse actions go on a mouse track, not " + t.id);
+    if (!mouse && t.kind == "mouse") refuse(t.id + " is a mouse track: only a recording's mouse actions go there");
     if (group && !groupTrackKind(t.kind)) refuse("a group goes on a video, sound or callout track, not " + t.id);
     if (filter && t.kind != "filter") refuse("a filter goes on a filter track, not " + t.id);
     if (!filter && t.kind == "filter") refuse(t.id + " is a filter track: only filters go there");
@@ -89,7 +93,7 @@ void place(Track& t, Clip c)
     if (caption && t.kind != "caption") refuse("a caption goes on the caption track, not " + t.id);
     if (!caption && t.kind == "caption") refuse(t.id + " is the caption track: only captions go there");
     if (plugin && t.kind != "overlay") refuse("a " + c.plugin + " goes on an overlay track, not " + t.id);
-    if (!plugin && !zoom && !caption && !filter && !group && t.kind == "overlay") refuse(t.id + " is an overlay track: only callouts go there");
+    if (!plugin && !zoom && !caption && !filter && !group && !mouse && t.kind == "overlay") refuse(t.id + " is an overlay track: only callouts go there");
     if (t.kind == "composite") refuse(t.id + " is the composite divider: it holds no clips");
     for (const auto& other : t.clips) {
         if (other.id != c.id && c.start < other.end() && other.start < c.end()) {
@@ -167,7 +171,7 @@ Clip clipFromJson(const Json& c)
     clip.clarity = std::clamp(c.value("clarity", 0.0), 0.0, 1.0);
     clip.soundFx = soundFxFromJson(c.value("soundFx", Json::array()));
     clip.speed = std::clamp(c.value("speed", 1.0), kMinSpeed, kMaxSpeed);
-    clip.freeze = clip.plugin.empty() && c.value("freeze", false);
+    clip.freeze = mediaTimed(clip) && c.value("freeze", false);
     clip.link = c.value("link", std::string());
     // "unpinned" is what projects saved before clips were linked rather than pinned together call it.
     clip.unlinked = !clip.link.empty() && (c.value("unlinked", false) || c.value("unpinned", false));
@@ -350,7 +354,7 @@ void trimClip(const Project& p, Clip& c, bool startEdge, Micros to, bool follow)
     const auto tooShort = [&] {
         refuse(follow ? "the trim would leave less than 1 ms of " + c.id + ", pinned to this clip" : std::string("trim would leave less than 1 ms"));
     };
-    if (!c.plugin.empty()) {
+    if (!mediaTimed(c)) {
         // No media to run out of: either edge moves freely. Moving the start later skips that much of
         // the animation; moving it earlier starts the animation there (in never goes below 0).
         const Micros start = startEdge ? std::max<Micros>(0, to) : c.start;
@@ -449,7 +453,7 @@ bool cutTo(Clip& c, Micros from, Micros to)
     if (c.end() <= from || c.start >= to) return false;
     if (c.start < from) {
         const Micros shift = from - c.start;
-        c.in += c.plugin.empty() ? c.sourceSpan(shift) : shift;
+        c.in += mediaTimed(c) ? c.sourceSpan(shift) : shift;
         c.start = from;
         c.duration -= shift;
         c.fadeIn = 0;
@@ -994,7 +998,7 @@ Project Project::fromJson(const Json& j)
         for (const auto& tj : j.at("tracks")) p.tracks.push_back(trackFromJson(tj));
         // Every clip's media, those in groups too (groupTracks throws on a malformed group).
         forEachClipDeep(p.tracks, [&p](const Clip& clip) {
-            if (clip.plugin.empty() && p.findMedia(clip.media) == nullptr) {
+            if (mediaTimed(clip) && p.findMedia(clip.media) == nullptr) {
                 throw std::invalid_argument("clip " + clip.id + " uses unknown media " + clip.media);
             }
         });
@@ -1033,13 +1037,13 @@ std::string insertTime(Project& p, Micros at, Micros d, bool holdPictures, const
     for (Track& t : p.tracks) {
         std::vector<Clip> out;
         for (Clip& c : t.clips) {
-            if (c.start >= at || (c.end() > at && c.plugin.empty())) keepPinned(c);
+            if (c.start >= at || (c.end() > at && mediaTimed(c))) keepPinned(c);
             if (c.start >= at) {
                 c.start += d;
                 out.push_back(std::move(c));
             } else if (c.end() <= at) {
                 out.push_back(std::move(c));
-            } else if (!c.plugin.empty()) {
+            } else if (!mediaTimed(c)) {
                 // A callout, caption or zoom stays up; a caption's later words wait for the picture.
                 if (std::vector<CaptionWord> words = captionWords(c); !words.empty()) {
                     for (CaptionWord& w : words) {
@@ -1067,7 +1071,8 @@ std::string insertTime(Project& p, Micros at, Micros d, bool holdPictures, const
                 right.link = relink(c.link);
                 if (right.params.is_object()) right.params.erase("transition");
                 divideAttached(c, &c, &right, at - c.start, at - c.start);
-                const bool picture = holdPictures && t.kind == "video" && showsVideo(c);
+                // Mouse actions hold still with the picture: the cursor stays where it was.
+                const bool picture = holdPictures && ((t.kind == "video" && showsVideo(c)) || c.plugin == kMousePlugin);
                 Clip hold = c;
                 Clip left = std::move(c);
                 left.duration = at - left.start;
@@ -1104,6 +1109,110 @@ std::string insertTime(Project& p, Micros at, Micros d, bool holdPictures, const
 }
 
 } // namespace
+
+bool hasInputLog(const Media& m)
+{
+    if (!m.video || !m.kind.empty() || m.path.empty()) return false;
+    const std::string log = inputLogPath(m.path);
+    std::error_code ec;
+    return std::filesystem::is_regular_file(std::filesystem::path(std::u8string(log.begin(), log.end())), ec);
+}
+
+std::vector<std::string> mouseHosts(const Project& p, const Clip& mouse)
+{
+    std::vector<std::string> together, others;
+    for (const Track& t : p.tracks) {
+        if (t.kind != "video") continue;
+        for (const Clip& c : t.clips) {
+            if (!c.plugin.empty() || c.media != mouse.media) continue;
+            (!mouse.link.empty() && c.link == mouse.link ? together : others).push_back(c.id);
+        }
+    }
+    together.insert(together.end(), others.begin(), others.end());
+    return together;
+}
+
+namespace {
+
+// Puts mouse clip `m` on a mouse track with room for it: the one just above track `above` first, then any
+// other, else a new one there named after the track it sits over.
+void placeMouse(Project& p, Clip m, std::size_t above)
+{
+    const auto roomOn = [&m](const Track& t) {
+        return t.kind == "mouse" &&
+               std::none_of(t.clips.begin(), t.clips.end(), [&](const Clip& c) { return m.start < c.end() && c.start < m.end(); });
+    };
+    Track* target = nullptr;
+    if (above + 1 < p.tracks.size() && roomOn(p.tracks[above + 1])) target = &p.tracks[above + 1];
+    for (std::size_t i = 0; target == nullptr && i < p.tracks.size(); ++i)
+        if (roomOn(p.tracks[i])) target = &p.tracks[i];
+    if (target == nullptr) {
+        Track t;
+        t.id = newId(p, 't');
+        t.kind = "mouse";
+        const std::string over = above < p.tracks.size() ? p.tracks[above].name : std::string();
+        t.name = over.empty() ? "Mouse" : over + " mouse";
+        // The pictures over it keep their places on the canvas while their tracks move up one.
+        freezeSlots(p);
+        const std::size_t at = std::min(above + 1, p.compositeIndex());
+        target = &*p.tracks.insert(p.tracks.begin() + static_cast<std::ptrdiff_t>(at), std::move(t));
+    }
+    place(*target, std::move(m));
+}
+
+std::size_t trackIndex(const Project& p, const Track* t)
+{
+    return static_cast<std::size_t>(t - p.tracks.data());
+}
+
+} // namespace
+
+std::string addMouseClip(Project& p, const std::string& clipId, bool again)
+{
+    const ClipRef ref = clipById(p, clipId);
+    Clip& screen = ref.clip();
+    if (!screen.plugin.empty() || ref.track->kind != "video") return {};
+    const Media* m = p.findMedia(screen.media);
+    if (m == nullptr || !hasInputLog(*m)) return {};
+    if (!screen.params.is_object()) screen.params = Json::object();
+    if (screen.params.value("mouseTrack", false) && !again) return {};
+    Clip mouse;
+    mouse.id = newId(p, 'c');
+    mouse.plugin = kMousePlugin;
+    mouse.media = screen.media;
+    mouse.start = screen.start;
+    mouse.in = screen.in;
+    mouse.duration = screen.duration;
+    mouse.speed = screen.speed;
+    mouse.freeze = screen.freeze;
+    // How the screen clip drew its cursor goes with the cursor.
+    for (const char* key : kCursorParams) {
+        if (!screen.params.contains(key)) continue;
+        mouse.params[key] = screen.params[key];
+        screen.params.erase(key);
+    }
+    screen.params["mouseTrack"] = true;
+    if (screen.link.empty()) screen.link = newId(p, 'k');
+    mouse.link = screen.link;
+    mouse.unlinked = screen.unlinked;
+    mouse.timePinned = screen.timePinned;
+    const std::string id = mouse.id;
+    placeMouse(p, std::move(mouse), trackIndex(p, ref.track));
+    return id;
+}
+
+int addMissingMouseClips(Project& p)
+{
+    std::vector<std::string> ids;
+    for (const Track& t : p.tracks)
+        if (t.kind == "video")
+            for (const Clip& c : t.clips)
+                if (c.plugin.empty() && !(c.params.is_object() && c.params.value("mouseTrack", false))) ids.push_back(c.id);
+    int made = 0;
+    for (const std::string& id : ids)
+        if (!addMouseClip(p, id).empty()) ++made;
+    return made;
+}
 
 void addTimelineCommands(CommandBus& bus, Project& p)
 {
@@ -1196,7 +1305,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
             });
 
     bus.add({"track.add", "Add track",
-             schema(R"({"type":"object","properties":{"kind":{"enum":["video","audio","overlay","zoom","caption","filter","composite"],"default":"video"},
+             schema(R"({"type":"object","properties":{"kind":{"enum":["video","audio","overlay","mouse","zoom","caption","filter","composite"],"default":"video"},
                         "name":{"type":"string","default":""},"at":{"type":"integer","minimum":0}},"additionalProperties":false})")},
             [&p](const Json& a) {
                 return changing(p, [&] {
@@ -1339,7 +1448,13 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     if (c.in + c.duration > m->duration) refuse("clip runs past the end of " + m->id);
                     c.id = newId(p, 'c');
                     Json out = clipJson(c);
+                    const std::string id = c.id;
                     place(t, std::move(c));
+                    // A recording that saved its cursor brings its mouse actions, linked, on a track of their own.
+                    if (const std::string mouse = addMouseClip(p, id); !mouse.empty()) {
+                        out = clipJson(clipById(p, id).clip());
+                        out["mouse"] = mouse;
+                    }
                     return out;
                 });
             });
@@ -1393,6 +1508,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 CommandResult r = changing(p, [&] {
                     const ClipRef ref = clipById(p, a["clip"].get<std::string>());
                     Clip c = ref.clip();
+                    const Clip original = c;
                     Track& to = a.contains("track") ? trackById(p, a["track"].get<std::string>()) : *ref.track;
                     c.start = a.contains("start") ? toMicros(a["start"]) : c.end();
                     c.id = newId(p, 'c');
@@ -1401,8 +1517,30 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     c.link.clear(); // a copy is linked to nothing
                     c.unlinked = false;
                     c.timePinned = false;
+                    // A screen clip's copy gets a copy of its mouse actions (as they are drawn), linked to it.
+                    const Clip* mouse = nullptr;
+                    if (original.plugin.empty() && original.linked())
+                        for (const Track& t : p.tracks)
+                            for (const Clip& o : t.clips)
+                                if (mouse == nullptr && o.plugin == kMousePlugin && o.linked() && o.link == original.link && o.media == original.media)
+                                    mouse = &o;
+                    std::optional<Clip> mouseCopy;
+                    if (mouse != nullptr) {
+                        mouseCopy = *mouse;
+                        mouseCopy->id = newId(p, 'c');
+                        mouseCopy->start = std::max<Micros>(0, mouse->start + (c.start - original.start));
+                        mouseCopy->timePinned = false;
+                        mouseCopy->unlinked = false;
+                        c.link = mouseCopy->link = newId(p, 'k');
+                    } else if (c.params.is_object()) {
+                        c.params.erase("mouseTrack"); // its own mouse actions, if its recording saved them
+                    }
                     Json out = clipJson(c);
+                    const std::string id = c.id;
                     place(to, std::move(c));
+                    const std::size_t at = trackIndex(p, &to);
+                    if (mouseCopy) placeMouse(p, std::move(*mouseCopy), at);
+                    else if (to.kind == "video") addMouseClip(p, id);
                     return out;
                 });
                 r.label = "Duplicate clip";
@@ -1432,7 +1570,7 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                         refuse(std::string("not a clip from clip.get: ") + e.what());
                     }
                     if (c.duration < kMinClip) refuse("the clip is shorter than 1 ms");
-                    if (c.plugin.empty()) {
+                    if (mediaTimed(c)) {
                         const Media& m = mediaFor(p, c);
                         if (c.in < 0 || c.in >= m.duration) refuse("the clip starts past the end of " + m.id);
                     }
@@ -1455,8 +1593,12 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     c.link.clear(); // a pasted clip is linked to nothing
                     c.unlinked = false;
                     c.timePinned = false;
+                    if (c.plugin.empty() && c.params.is_object()) c.params.erase("mouseTrack"); // gets mouse actions of its own
                     Json out = clipJson(c);
+                    const std::string id = c.id;
+                    const bool video = to.kind == "video";
                     place(to, std::move(c));
+                    if (video) addMouseClip(p, id);
                     return out;
                 });
                 r.label = "Paste clip";
@@ -1893,13 +2035,13 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                     {
                         const ClipRef speedTarget = clipById(p, id);
                         const Clip& c = speedTarget.clip();
-                        if (!c.plugin.empty()) refuse(c.id + " is not a media clip");
+                        if (!mediaTimed(c)) refuse(c.id + " is not a media clip");
                         if (c.freeze) refuse(c.id + " is a freeze frame: it has no speed");
                     }
                     for (const auto& o : partnersOf(p, clipById(p, id).clip())) {
                         const ClipRef ref = clipById(p, o);
                         Clip& c = ref.clip();
-                        if (!c.plugin.empty() || c.freeze) continue;
+                        if (!mediaTimed(c) || c.freeze) continue;
                         const Micros source = c.sourceSpan(c.duration);
                         const Micros oldEnd = c.end();
                         const Micros duration = std::max<Micros>(kMinClip, static_cast<Micros>(std::llround(static_cast<double>(source) / speed)));
@@ -2384,42 +2526,81 @@ void addTimelineCommands(CommandBus& bus, Project& p)
                 });
             });
 
-    bus.add({"clip.set-cursor", "Change how a recording's cursor is drawn: shown, its size (1 as recorded), smoothing (seconds averaged, 0 off), click rings, a highlight behind the pointer, a click sound in the mix at each click, a spotlight (the picture dimmed but round the pointer), "
-                                "the arrow's and the click rings' colours (#rrggbb), or a picture (PNG or animated GIF; \"\" for none) in place of the arrow or of each click ring",
+    bus.add({"clip.set-cursor", "Change how a recording's mouse actions are drawn (a mouse clip, or the screen clip they were recorded "
+                                "with): the cursor shown, its size (1 as recorded), smoothing (seconds averaged, 0 off), click marks, "
+                                "right-click marks, a highlight behind the pointer, a click sound in the mix at each click, a spotlight "
+                                "(the picture dimmed but round the pointer); the cursor's, clicks' and right clicks' colours (#rrggbb) "
+                                "and shapes; or a picture (PNG or animated GIF; \"\" for none) in place of the cursor or of each click mark",
              schema(R"({"type":"object","properties":{"clip":{"type":"string"},"show":{"type":"boolean"},
                         "scale":{"type":"number","minimum":0.25,"maximum":8},"smooth":{"type":"number","minimum":0,"maximum":1},
-                        "clickRings":{"type":"boolean"},"highlight":{"type":"boolean"},"clickSound":{"type":"boolean"},
-                        "spotlight":{"type":"boolean"},"cursorColor":{"type":"string"},"clickColor":{"type":"string"},
+                        "clickRings":{"type":"boolean"},"rightClicks":{"type":"boolean"},"highlight":{"type":"boolean"},
+                        "clickSound":{"type":"boolean"},"spotlight":{"type":"boolean"},
+                        "cursorColor":{"type":"string"},"clickColor":{"type":"string"},"rightClickColor":{"type":"string"},
+                        "cursorShape":{"enum":["arrow","dot","ring","crosshair","hand"]},
+                        "clickShape":{"enum":["ring","ripple","burst","square","dot","mouse"]},
+                        "rightClickShape":{"enum":["ring","ripple","burst","square","dot","mouse"]},
                         "cursorImage":{"type":"string"},"clickImage":{"type":"string"}},
                         "required":["clip"],"additionalProperties":false})")},
             [&p](const Json& a) {
                 return changing(p, [&] {
-                    Clip& c = clipById(p, a["clip"].get<std::string>()).clip();
-                    if (!c.plugin.empty()) refuse(c.id + " has no cursor (it is a " + c.plugin + ")");
+                    Clip* target = &clipById(p, a["clip"].get<std::string>()).clip();
+                    if (target->plugin.empty()) {
+                        // A screen clip: its mouse actions, when they have a clip of their own.
+                        std::string mouse;
+                        for (const Track& t : p.tracks)
+                            for (const Clip& o : t.clips)
+                                if (mouse.empty() && o.plugin == kMousePlugin && !target->link.empty() && o.link == target->link &&
+                                    o.media == target->media)
+                                    mouse = o.id;
+                        if (!mouse.empty()) target = &clipById(p, mouse).clip();
+                    } else if (target->plugin != kMousePlugin) {
+                        refuse(target->id + " has no cursor (it is a " + target->plugin + ")");
+                    }
+                    Clip& c = *target;
+                    if (!c.params.is_object()) c.params = Json::object();
                     std::array<float, 3> rgb{};
-                    for (const char* key : {"cursorColor", "clickColor"}) {
+                    for (const char* key : {"cursorColor", "clickColor", "rightClickColor"}) {
                         if (!a.contains(key)) continue;
                         if (!CursorStyle::parseHex(a[key].get<std::string>(), rgb)) refuse(std::string(key) + " is a colour as #rrggbb");
-                        if (!c.params.is_object()) c.params = Json::object();
                         c.params[key] = a[key];
                     }
-                    // A picture in place of the arrow or the click rings: a path, or "" for none.
+                    for (const char* key : {"cursorShape", "clickShape", "rightClickShape"})
+                        if (a.contains(key)) c.params[key] = a[key];
+                    // A picture in place of the cursor or the click marks: a path, or "" for none.
                     for (const char* key : {"cursorImage", "clickImage"}) {
                         if (!a.contains(key)) continue;
-                        if (!c.params.is_object()) c.params = Json::object();
                         if (a[key].get<std::string>().empty()) c.params.erase(key);
                         else c.params[key] = a[key];
                     }
-                    if (!c.params.is_object()) c.params = Json::object();
                     if (a.contains("show")) c.params["cursor"] = a["show"];
                     if (a.contains("scale")) c.params["cursorScale"] = a["scale"];
                     if (a.contains("smooth")) c.params["cursorSmooth"] = a["smooth"];
                     if (a.contains("clickRings")) c.params["clickRings"] = a["clickRings"];
+                    if (a.contains("rightClicks")) c.params["rightClicks"] = a["rightClicks"];
                     if (a.contains("highlight")) c.params["cursorHighlight"] = a["highlight"];
                     if (a.contains("clickSound")) c.params["clickSound"] = a["clickSound"];
                     if (a.contains("spotlight")) c.params["cursorSpotlight"] = a["spotlight"];
                     return clipJson(c);
                 });
+            });
+
+    bus.add({"clip.add-mouse", "Put the mouse actions (cursor, clicks, right clicks) a screen clip's recording saved on a mouse track of "
+                               "their own, linked with the clip, again: for one whose mouse clip was deleted. Refused when the "
+                               "recording saved no mouse actions",
+             schema(R"({"type":"object","properties":{"clip":{"type":"string"}},"required":["clip"],"additionalProperties":false})")},
+            [&p](const Json& a) {
+                CommandResult r = changing(p, [&] {
+                    const std::string id = a["clip"].get<std::string>();
+                    const ClipRef ref = clipById(p, id);
+                    if (!ref.clip().plugin.empty() || ref.track->kind != "video") refuse(id + " is not a screen clip on a video track");
+                    const Media* m = p.findMedia(ref.clip().media);
+                    if (m == nullptr || !hasInputLog(*m)) refuse("the recording under " + id + " saved no mouse actions");
+                    const std::string mouse = addMouseClip(p, id, true);
+                    const ClipRef made = clipById(p, mouse);
+                    return Json{{"clip", mouse}, {"track", made.track->id}};
+                });
+                r.label = "Add mouse actions";
+                return r;
             });
 
     bus.add({"clip.set-faces", "Keep the faces found in a video clip (faces.find fills this in; face effects follow them): "
