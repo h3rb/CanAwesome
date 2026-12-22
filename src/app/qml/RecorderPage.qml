@@ -220,6 +220,41 @@ Pane {
         if (systemAudio.checked) list.push({ key: "system", kind: "system", name: qsTr("Computer audio") })
         return list
     }
+    // Before recording, the strip's meters hear the microphones and computer audio that start on. The devices are
+    // held only while this tab is showing, and let go after ten minutes with nobody at it: an open microphone
+    // shows as in use, and can keep the computer from going to sleep.
+    readonly property bool metersShowing: visible && !rec.recording && Window.window !== null && Window.window.visible
+                                          && Window.window.visibility !== Window.Minimized
+    property bool metersRested: false
+    function wakeMeters() {
+        page.metersRested = false
+        metersRest.restart()
+    }
+    onMetersShowingChanged: page.wakeMeters()
+    onPlannedSourcesChanged: page.wakeMeters()
+    Timer { id: metersRest; interval: 600000; running: true; onTriggered: page.metersRested = true }
+    HoverHandler { onPointChanged: page.wakeMeters() }
+    Connections {
+        target: page.Window.window
+        function onActiveChanged() { page.wakeMeters() }
+    }
+    // The capture device behind a planned source.
+    function audioDevice(plan) {
+        return plan.kind === "system" ? "default-system" : plan.kind === "mic" ? plan.key.substring(4) : ""
+    }
+    SourceLevels {
+        id: sourceLevels
+        objectName: "sourceLevels"
+        sources: page.metersShowing && !page.metersRested
+                 ? page.plannedSources.filter(p => page.audioDevice(p) !== "" && page.startOff[p.key] !== true).map(p => page.audioDevice(p)) : []
+    }
+    // A planned source's level at the volume it starts at, as the recording would have it.
+    function plannedLevel(plan) {
+        const db = sourceLevels.levels[page.audioDevice(plan)]
+        const v = page.startVolume[plan.key] !== undefined ? page.startVolume[plan.key] : 1
+        return db === undefined || v <= 0 ? -120 : Math.min(0, db + 20 * Math.log10(v))
+    }
+
     // The screen's name while recording, fixed when Record is pressed.
     property string recordingScreenLabel: qsTr("Screen")
 
@@ -1307,7 +1342,9 @@ Pane {
                                               : live.kind === "system" ? qsTr("Computer audio") : live.title)
                                            : plan ? plan.name : ""
                                 on: live ? live.on !== false : plan ? page.startOff[plan.key] !== true : true
-                                levelDb: live && live.levelDb !== undefined ? live.levelDb : -120
+                                levelDb: live ? (live.levelDb !== undefined ? live.levelDb : -120) : plan && audio && on ? page.plannedLevel(plan) : -120
+                                // Why it cannot be heard, before recording finds out.
+                                readonly property string problem: plan && audio && on ? sourceLevels.problems[page.audioDevice(plan)] || "" : ""
                                 dropped: live && live.dropped !== undefined ? live.dropped : 0
                                 volume: live ? (live.volume !== undefined ? live.volume : 1)
                                              : plan && page.startVolume[plan.key] !== undefined ? page.startVolume[plan.key] : 1
@@ -1322,7 +1359,8 @@ Pane {
                                     }
                                 }
                                 enabled: !rec.saving
-                                tip: rec.recording
+                                tip: problem !== "" ? qsTr("%1 cannot be heard: %2").arg(name).arg(problem)
+                                     : rec.recording
                                      ? (on ? qsTr("%1 is recording. Click to switch it off") : qsTr("%1 is off. Click to switch it on again")).arg(name)
                                      : (on ? qsTr("%1 starts on. Click to start it off: it records black or silence until you switch it on")
                                            : qsTr("%1 starts off, and records black or silence until you switch it on. Click to start it on")).arg(name)

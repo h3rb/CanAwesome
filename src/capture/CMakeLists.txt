@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Entergalactic LC
 # SPDX-License-Identifier: GPL-3.0-or-later
 # capture: screen, window and input capture behind a platform-neutral interface. Qt-free.
-add_library(canawesome_capture STATIC src/FrameStats.cpp)
+add_library(canawesome_capture STATIC src/FrameStats.cpp src/AudioLevels.cpp)
 add_library(CanAwesome::capture ALIAS canawesome_capture)
 
 target_include_directories(canawesome_capture PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
