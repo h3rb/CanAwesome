@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Entergalactic LC
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "canawesome/render/Compositor.hpp"
+#include "canawesome/render/Layout.hpp"
 
 #include <QFile>
 #include <QMatrix4x4>
@@ -21,33 +22,11 @@ namespace {
 // between the quad's two triangles.
 QMatrix4x4 warpMatrix(const Layer& layer)
 {
-    const double w = layer.rect.width(), h = layer.rect.height();
-    const QPointF c = layer.rect.center();
-    const double turn = layer.rotationDeg * 3.14159265358979323846 / 180.0;
-    const double cs = std::cos(turn), sn = std::sin(turn);
-    static constexpr double unit[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
-    double x[4], y[4];
-    for (int i = 0; i < 4; ++i) {
-        const double lx = (unit[i][0] - 0.5 + layer.warp[static_cast<std::size_t>(2 * i)]) * w;
-        const double ly = (unit[i][1] - 0.5 + layer.warp[static_cast<std::size_t>(2 * i + 1)]) * h;
-        x[i] = c.x() + lx * cs - ly * sn;
-        y[i] = c.y() + lx * sn + ly * cs;
-    }
-    // Heckbert's square-to-quad: (u, v) -> ((a u + b v + c) / (g u + h v + 1), (d u + e v + f) / (g u + h v + 1)).
-    const double dx1 = x[1] - x[2], dx2 = x[3] - x[2], dx3 = x[0] - x[1] + x[2] - x[3];
-    const double dy1 = y[1] - y[2], dy2 = y[3] - y[2], dy3 = y[0] - y[1] + y[2] - y[3];
-    double g = 0, hh = 0;
-    const double den = dx1 * dy2 - dx2 * dy1;
-    if (std::abs(den) > 1e-12 && (std::abs(dx3) > 1e-9 || std::abs(dy3) > 1e-9)) {
-        g = (dx3 * dy2 - dx2 * dy3) / den;
-        hh = (dx1 * dy3 - dx3 * dy1) / den;
-    }
-    const double a = x[1] - x[0] + g * x[1], b = x[3] - x[0] + hh * x[3];
-    const double d = y[1] - y[0] + g * y[1], e = y[3] - y[0] + hh * y[3];
-    return QMatrix4x4(static_cast<float>(a), static_cast<float>(b), 0, static_cast<float>(x[0]),
-                      static_cast<float>(d), static_cast<float>(e), 0, static_cast<float>(y[0]),
+    const LayerMap m(layer);
+    return QMatrix4x4(static_cast<float>(m.a), static_cast<float>(m.b), 0, static_cast<float>(m.c),
+                      static_cast<float>(m.d), static_cast<float>(m.e), 0, static_cast<float>(m.f),
                       0, 0, 1, 0,
-                      static_cast<float>(g), static_cast<float>(hh), 0, 1);
+                      static_cast<float>(m.g), static_cast<float>(m.h), 0, 1);
 }
 
 } // namespace

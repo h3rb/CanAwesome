@@ -26,6 +26,7 @@
 #include "canawesome/render/Models.hpp"
 
 #include <QClipboard>
+#include <QColor>
 #include <QCryptographicHash>
 #include <QImage>
 #include <QNetworkAccessManager>
@@ -1164,19 +1165,25 @@ QVariantList ProjectController::cursorsNow() const
 {
     const core::Project& p = rendered();
     QVariantList out;
+    const auto hex = [](const std::array<float, 3>& c) {
+        return QColor::fromRgbF(c[0], c[1], c[2]).name(QColor::HexRgb);
+    };
     for (std::size_t t = 0; t < p.tracks.size(); ++t) {
         const auto& track = p.tracks[t];
-        if (track.kind != "video") continue;
+        if (track.kind != "mouse") continue;
         for (const auto& c : track.clips) {
+            if (c.plugin != core::kMousePlugin) continue;
             const core::Media* m = p.findMedia(c.media);
             if (m == nullptr || !m->video) continue;
             const QString log = inputLogFor(QString::fromStdString(m->path));
             if (!QFileInfo::exists(log)) continue;
             const core::CursorStyle s = core::CursorStyle::fromParams(c.params);
+            QStringList hosts;
+            for (const std::string& h : core::mouseHosts(p, c)) hosts << QString::fromStdString(h);
             out.append(QVariantMap{{QStringLiteral("id"), QString::fromStdString(c.id)},
                                    {QStringLiteral("log"), log},
                                    {QStringLiteral("track"), static_cast<int>(t)},
-                                   {QStringLiteral("slot"), static_cast<int>(core::placementSlot(c, t))},
+                                   {QStringLiteral("hosts"), hosts},
                                    {QStringLiteral("start"), seconds(c.start)},
                                    {QStringLiteral("in"), seconds(c.in)},
                                    {QStringLiteral("duration"), seconds(c.duration)},
@@ -1189,12 +1196,16 @@ QVariantList ProjectController::cursorsNow() const
                                    {QStringLiteral("muted"), track.muted},
                                    {QStringLiteral("smooth"), s.smooth},
                                    {QStringLiteral("clickRings"), s.rings},
-                                   {QStringLiteral("cursorColor"), QString::fromStdString(c.params.is_object() ? c.params.value("cursorColor", std::string("#ffffff")) : std::string("#ffffff"))},
-                                   {QStringLiteral("clickColor"), QString::fromStdString(c.params.is_object() ? c.params.value("clickColor", std::string("#ffc733")) : std::string("#ffc733"))},
+                                   {QStringLiteral("rightClicks"), s.rightClicks},
+                                   {QStringLiteral("cursorColor"), hex(s.cursorRgb)},
+                                   {QStringLiteral("clickColor"), hex(s.clickRgb)},
+                                   {QStringLiteral("rightClickColor"), hex(s.rightRgb)},
+                                   {QStringLiteral("cursorShape"), QString::fromStdString(s.cursorShape)},
+                                   {QStringLiteral("clickShape"), QString::fromStdString(s.clickShape)},
+                                   {QStringLiteral("rightClickShape"), QString::fromStdString(s.rightShape)},
                                    {QStringLiteral("cursorImage"), QString::fromStdString(s.cursorImage)},
                                    {QStringLiteral("clickImage"), QString::fromStdString(s.clickImage)},
-                                   {QStringLiteral("hidden"), track.hidden},
-                                   {QStringLiteral("keyframes"), keyframeList(c)}});
+                                   {QStringLiteral("hidden"), track.hidden}});
         }
     }
     return out;
@@ -1586,6 +1597,7 @@ QVariantList ProjectController::tracksNow() const
                                                                   : c.plugin == "blur" ? tr("Blur")
                                                                   : c.plugin == "filter" ? QString::fromStdString(core::filterClipName(c.params))
                                                                   : c.plugin == "keys" ? QString::fromStdString(c.params.value("keys", std::string()))
+                                                                  : c.plugin == core::kMousePlugin ? tr("Mouse: %1").arg(m != nullptr ? QFileInfo(QString::fromStdString(m->path)).fileName() : QString())
                                                                   : c.plugin == "model" ? tr("3D model: %1").arg(QFileInfo(QString::fromStdString(c.params.value("model", std::string()))).fileName())
                                                                   : c.plugin == "template" ? tr("Template: %1").arg(QString::fromStdString(c.params.value("layout", std::string())))
                                                                   : c.plugin == core::kGroupPlugin ? QString::fromStdString(c.params.value("name", tr("Group").toStdString()))
@@ -1595,8 +1607,8 @@ QVariantList ProjectController::tracksNow() const
                                      {QStringLiteral("plugin"), QString::fromStdString(c.plugin)},
                                      {QStringLiteral("text"), QString::fromStdString(c.params.value("text", std::string()))},
                                      {QStringLiteral("media"), QString::fromStdString(c.media)},
-                                     {QStringLiteral("audio"), m != nullptr && m->audio && !c.freeze},
-                                     {QStringLiteral("video"), m != nullptr && m->video},
+                                     {QStringLiteral("audio"), m != nullptr && m->audio && !c.freeze && c.plugin.empty()},
+                                     {QStringLiteral("video"), m != nullptr && m->video && c.plugin.empty()},
                                      {QStringLiteral("path"), m != nullptr ? QString::fromStdString(m->path) : QString()},
                                      {QStringLiteral("clicks"), m != nullptr && QFileInfo::exists(inputLogFor(QString::fromStdString(m->path)))},
                                      {QStringLiteral("in"), seconds(c.in)},
@@ -1613,6 +1625,9 @@ QVariantList ProjectController::tracksNow() const
                                      {QStringLiteral("start"), seconds(c.start)},
                                      {QStringLiteral("duration"), seconds(c.duration)},
                                      {QStringLiteral("link"), QString::fromStdString(c.link)},
+                                     // A mouse clip's clicks and right clicks (recording seconds), marked along it.
+                                     {QStringLiteral("clickTimes"), c.plugin == core::kMousePlugin && m != nullptr ? clicksOf(inputLogFor(QString::fromStdString(m->path))).clicks : QVariantList()},
+                                     {QStringLiteral("rightClickTimes"), c.plugin == core::kMousePlugin && m != nullptr ? clicksOf(inputLogFor(QString::fromStdString(m->path))).rightClicks : QVariantList()},
                                      {QStringLiteral("linked"), c.linked()},
                                      {QStringLiteral("timePinned"), c.timePinned},
                                      {QStringLiteral("canvasPinned"), c.canvasPinned},
@@ -1706,6 +1721,24 @@ void ProjectController::redo()
 QString ProjectController::inputLogFor(const QString& mediaPath)
 {
     return mediaPath + QStringLiteral(".input.jsonl");
+}
+
+const ProjectController::LogClicks& ProjectController::clicksOf(const QString& log) const
+{
+    const QDateTime modified = QFileInfo(log).lastModified();
+    auto [it, fresh] = logClicks_.try_emplace(log);
+    if (!fresh && it->second.modified == modified) return it->second;
+    it->second = LogClicks{modified, {}, {}};
+    QFile f(log);
+    if (!f.open(QIODevice::ReadOnly)) return it->second;
+    try {
+        const core::CursorPath path = core::parseCursorPath(f.readAll().toStdString());
+        for (const core::Click& c : path.clicks) it->second.clicks.append(seconds(c.t));
+        for (const core::Click& c : path.rightClicks) it->second.rightClicks.append(seconds(c.t));
+    } catch (const std::exception&) {
+        // Not an input log: no marks.
+    }
+    return it->second;
 }
 
 QVariantList ProjectController::missingMedia() const
@@ -2642,6 +2675,8 @@ bool ProjectController::load(const QString& path)
         core::Json json = core::Json::parse(f.readAll().toStdString());
         relinked = resolveRelativePaths(json, path);
         core::Project loaded = core::Project::fromJson(json);
+        // Projects from before mouse tracks: each recording's mouse actions move to a track of their own.
+        core::addMissingMouseClips(loaded);
         project_ = std::move(loaded);
     } catch (const std::exception& e) {
         setError(tr("%1 is not a project CanAwesome can open: %2").arg(QFileInfo(path).fileName(), QString::fromUtf8(e.what())));

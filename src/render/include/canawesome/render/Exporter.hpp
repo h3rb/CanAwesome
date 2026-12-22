@@ -49,9 +49,14 @@ struct ExportClip {
     double clarity = 0; // voice clarity, 0 off to 1
     bool skipSpeakers = false; // the file's speakers stream is on a track of its own (core::Media::speakersApart)
     std::vector<media::MixEffect> soundFx = {}; // sound effects, in order (core::Clip::soundFx, those turned on)
-    // A recording's cursor: its input log (empty: none), drawn over the clip as the style says.
+    // The clip's id: how a mouse clip finds the screen clips it is drawn over.
+    std::string id;
+    // A mouse clip (plugin "mouse"): its recording's input log, drawn as the style says over the first of
+    // `hosts` (core::mouseHosts: the ids of the screen clips it follows, best first) on screen.
     std::string cursorLog;
     core::CursorStyle cursor;
+    std::vector<std::string> hosts;
+    bool muted = false; // its track is muted: no click sounds
     // Keyframes (core/Keyframes.hpp), timed in the file: how the picture moves.
     std::vector<core::Keyframe> keyframes{};
     core::Json faces; // {"faces": ...} as clip.set-faces keeps them, or null

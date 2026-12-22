@@ -98,8 +98,9 @@ struct Clip {
 // Clips on a track never overlap and are kept sorted by start. Track 0 is drawn at the back.
 struct Track {
     std::string id;
-    // video, audio, overlay (plugin clips such as callouts, drawn above video) or zoom (zoom clips: the
-    // part of the canvas shown, for the whole picture), caption, filter, or composite: the divider with no
+    // video, audio, overlay (plugin clips such as callouts, drawn above video), mouse (mouse clips: a
+    // recording's cursor and clicks), zoom (zoom clips: the part of the canvas shown, for the whole picture),
+    // caption, filter, or composite: the divider with no
     // clips. Tracks before the divider make the picture; filter tracks after it change the finished frame
     // (whole-screen fades and looks), and only filter tracks go there.
     std::string kind = "video";
@@ -124,6 +125,28 @@ inline constexpr const char* kGroupPlugin = "group";
 {
     return kind == "video" || kind == "audio" || kind == "overlay";
 }
+
+// Mouse actions: the cursor, clicks and right clicks a recording saved beside its video (<video>.input.jsonl),
+// drawn by the editor as a clip of their own on a "mouse" track. A mouse clip has plugin "mouse" and the
+// recording as its media, and times it as a media clip does (in, speed, freeze), so it shows the same moments
+// as the screen clip it was recorded with. The two are linked: moving, trimming, splitting, deleting or
+// changing the speed of one does the same to the other. On the canvas it follows its screen clip wherever that
+// is placed, moved, scaled, turned or cropped, linked or not (mouseHosts). Its params say how it is drawn
+// (core::CursorStyle). The screen clip keeps "mouseTrack": true once its mouse actions have a clip, so a mouse
+// clip deleted on purpose does not come back.
+inline constexpr const char* kMousePlugin = "mouse";
+// Clips that play their media's time: media clips and mouse clips.
+[[nodiscard]] inline bool mediaTimed(const Clip& c)
+{
+    return c.plugin.empty() || c.plugin == kMousePlugin;
+}
+// The file beside a recording that holds its cursor and clicks.
+[[nodiscard]] inline std::string inputLogPath(const std::string& mediaPath)
+{
+    return mediaPath + ".input.jsonl";
+}
+// Whether a recording with pictures saved its cursor and clicks beside it.
+[[nodiscard]] bool hasInputLog(const Media& m);
 
 // A named point in time on the timeline ("Intro", "Demo"), to jump to and to export as chapters.
 struct Marker {
@@ -238,6 +261,18 @@ constexpr double kMaxSpeed = 16.0;
 [[nodiscard]] Project flattenGroups(const Project& p);
 // The tracks held by group clip `c` (empty for any other clip). Throws std::invalid_argument when malformed.
 [[nodiscard]] std::vector<Track> groupTracks(const Clip& c);
+
+// The video clips whose picture mouse clip `mouse` follows, best first: those showing its recording that were
+// recorded with it (its link, linked now or not), then any others showing its recording. Draw it over the first
+// of them on screen at the moment; when none is, over the first, as it is placed at its nearest moment.
+[[nodiscard]] std::vector<std::string> mouseHosts(const Project& p, const Clip& mouse);
+// Gives video clip `clipId` a mouse clip for its recording's cursor and clicks, linked with it, on a mouse track
+// just above its own (a new one when that has no room), moving the clip's cursor settings to it. Nothing (""),
+// when the recording saved no cursor or the clip already had one made (unless `again`). Returns the new id.
+std::string addMouseClip(Project& p, const std::string& clipId, bool again = false);
+// addMouseClip for every video clip that never had one: how projects from before mouse tracks get theirs.
+// Returns how many were made.
+int addMissingMouseClips(Project& p);
 
 // Registers the timeline commands on `bus`, all acting on `project` (which must outlive the bus):
 // media.add, track.add, clip.add, clip.move, clip.trim, clip.split, clip.delete, and the query project.get.

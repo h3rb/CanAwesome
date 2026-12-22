@@ -74,6 +74,29 @@ std::vector<render::ExportClip> ExportController::clipsOf(const core::Project& p
         for (const auto& c : track.clips) {
             render::ExportClip e;
             if (c.plugin == "zoom") continue; // exported through ExportOptions::zooms
+            if (c.plugin == core::kMousePlugin) {
+                // A recording's mouse actions, drawn by us over its screen clip (recordings leave the cursor out).
+                if (track.hidden) continue;
+                const core::Media* m = project.findMedia(c.media);
+                if (m == nullptr) continue;
+                const QString log = ProjectController::inputLogFor(QString::fromStdString(m->path));
+                if (!QFileInfo::exists(log)) continue;
+                e.id = c.id;
+                e.plugin = c.plugin;
+                e.track = static_cast<int>(t);
+                e.video = false;
+                e.audio = false;
+                e.muted = track.muted;
+                e.startNs = c.start * kNsPerUs;
+                e.inNs = c.in * kNsPerUs;
+                e.durationNs = c.duration * kNsPerUs;
+                e.speed = c.freeze ? 0.0 : c.speed;
+                e.cursorLog = log.toStdString();
+                e.cursor = core::CursorStyle::fromParams(c.params);
+                e.hosts = core::mouseHosts(project, c);
+                out.push_back(std::move(e));
+                continue;
+            }
             if (!c.plugin.empty()) {
                 if (track.hidden) continue; // a hidden track's callouts and captions are left out
                 e.plugin = c.plugin;
@@ -91,6 +114,7 @@ std::vector<render::ExportClip> ExportController::clipsOf(const core::Project& p
             if (m == nullptr) continue;
             if (c.params.is_object() && c.params.contains("faces")) e.faces = core::Json{{"faces", c.params["faces"]}};
             e.path = m->path;
+            e.id = c.id;
             e.track = static_cast<int>(t);
             e.slot = static_cast<int>(core::placementSlot(c, t));
             // A hidden track keeps its place in the length but draws nothing; a muted one is silent.
@@ -132,14 +156,6 @@ std::vector<render::ExportClip> ExportController::clipsOf(const core::Project& p
             if (e.video) e.border = core::borderOf(c.params);
             if (e.video) e.chromaKey = core::keyOf(c.params);
             if (e.video) e.adjust = core::adjustOf(c.params);
-            // The cursor its recording saved beside the video, drawn by us (recordings leave it out).
-            if (e.video) {
-                const QString log = ProjectController::inputLogFor(QString::fromStdString(m->path));
-                if (QFileInfo::exists(log)) {
-                    e.cursorLog = log.toStdString();
-                    e.cursor = core::CursorStyle::fromParams(c.params);
-                }
-            }
             if (e.video || e.audio) out.push_back(std::move(e));
         }
     }
