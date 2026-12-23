@@ -46,6 +46,7 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 - The Record tab is in sections: Screen Capture at the top, then Peripherals, with microphones and webcams side by side and one Refresh button for both at the right end of its heading. "Minimize this window until I stop" is now one of two choices, with the control deck; pick either, or click the one picked to have neither.
 
 ### Fixed
+- Closing CanAwesome closes everything it shows and ends it. The outline round a chosen window, the dimmer round a region and the control deck used to stay, and kept it running with no window. A recording still going is finished and saved, as before.
 - GIFs on the timeline have the right colors in their thumbnails.
 - The cursor in a window recording sat a few pixels off across (up and down was right): the window's invisible resize borders were recorded with it. They are cut away now, so the picture and the cursor line up.
 - MP4 export and recording work on a PC without a hardware video encoder (a virtual machine, a remote desktop, an older or basic graphics card): CanAwesome encodes in software instead, with Windows' own H.264 encoder or OpenH264. It is slower than a graphics card's encoder, and a recording at a high frame rate may drop frames, but nothing refuses. The export message names the encoder, marked "(software)". HEVC still needs a hardware encoder or Windows' HEVC Video Extensions.

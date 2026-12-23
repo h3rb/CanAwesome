@@ -12,6 +12,7 @@
 #include "RecordTray.hpp"
 #include "RecorderController.hpp"
 #include "Teleprompter.hpp"
+#include "CloseTest.hpp"
 #include "LampTest.hpp"
 #include "MarksTest.hpp"
 #include "AudioTest.hpp"
@@ -191,6 +192,12 @@ int main(int argc, char* argv[])
                                                            "check when recording opens and closes it. Saves pictures in <folder> and exits."),
                                             QStringLiteral("folder"));
     parser.addOption(lampTestOption);
+    const QCommandLineOption closeTestOption(QStringLiteral("close-test"),
+                                             QStringLiteral("Smoke test: show one of the windows apart from the main one (outline, "
+                                                            "dimmer, deck, lamp, prompter or audio), close the main window and check "
+                                                            "that ends CanAwesome. deck records the main display for a moment."),
+                                             QStringLiteral("which"));
+    parser.addOption(closeTestOption);
     const QCommandLineOption audioTestOption(QStringLiteral("audio-test"),
                                              QStringLiteral("Smoke test: open the audio editor, make a click track, find its beats, cut, "
                                                             "undo, run effects, zoom and save to the media; print each step, save pictures "
@@ -487,6 +494,11 @@ int main(int argc, char* argv[])
         auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
         if (window == nullptr) return 1;
         canawesome::app::startLampTest(window, parser.value(lampTestOption));
+    }
+    if (parser.isSet(closeTestOption) && !engine.rootObjects().isEmpty()) {
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+        if (window == nullptr) return 1;
+        canawesome::app::startCloseTest(window, parser.value(closeTestOption));
     }
     if (parser.isSet(sidebarTestOption) && !engine.rootObjects().isEmpty()) {
         auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());

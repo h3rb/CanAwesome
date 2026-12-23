@@ -51,6 +51,7 @@ third_party\ffmpeg\bin\ffmpeg.exe -f lavfi -i smptebars=size=1280x720:rate=60 -f
 | Timeline editing | `bin\canawesome.exe --strip-test strip.png a.mp4 b.mp4` | Every step prints ok; the PNG shows the strip |
 | Project save and load | `bin\canawesome.exe --edit-test edit.canawesome a.mp4` | Split, move, save and reopen all print ok |
 | Record marks | `bin\canawesome.exe --marks-test` | The region picker and dimmer land on each display, the window outline round the window, and it ends "marks test passed" |
+| Closing | `bin\canawesome.exe --close-test <which>`, for `outline`, `dimmer`, `deck`, `lamp`, `prompter` and `audio` | Each ends with "closing the main window ends CanAwesome: ok" |
 | Sidebar and modifiers | `bin\canawesome.exe --sidebar-test shots a.mp4 b.mp4 model.obj` (an empty `shots` folder) | Every step prints ok and it ends "sidebar test passed"; the PNGs show the new-track line, the "no" ring and the template. Delete the folder. |
 | Crash recovery | `--journal-crash j.canawesome a.mp4 b.mp4`, then `--journal-recover j.canawesome` | The recovered project matches ("same project: yes"; the history list is rebuilt by the replay and is not compared) |
 | Crash reports | `bin\canawesome.exe --crash-test` | A `.dmp` appears in `data\crashes\`; the next start shows the crash banner. Delete the dump. |

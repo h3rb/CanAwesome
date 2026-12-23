@@ -383,9 +383,11 @@ ApplicationWindow {
     function askOpen() {
         window.whenSaved(() => openDialog.open())
     }
+    // Back again (from the tray, while the audio editor asks about unsaved sound): its other windows may show too.
+    onVisibleChanged: if (visible) recorderPage.closing = false
     onClosing: (close) => {
         if (window.closeAnyway || !project.modified) {
-            recorderPage.closeLamp()
+            recorderPage.closeWindows()
             return
         }
         close.accepted = false
