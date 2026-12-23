@@ -12,6 +12,7 @@
 #include "RecordTray.hpp"
 #include "RecorderController.hpp"
 #include "Teleprompter.hpp"
+#include "LampTest.hpp"
 #include "MarksTest.hpp"
 #include "AudioTest.hpp"
 #include "NativeSplash.hpp"
@@ -184,6 +185,12 @@ int main(int argc, char* argv[])
                                              QStringLiteral("Smoke test: open the region picker on each display and check the "
                                                             "dimmer and the window outline land where they should, then exit."));
     parser.addOption(marksTestOption);
+    const QCommandLineOption lampTestOption(QStringLiteral("lamp-test"),
+                                            QStringLiteral("Smoke test: open the face lamp, drag its colour, change its shape, go full "
+                                                           "screen and back, play <folder>/loop.gif (or loop.mp4) if it is there, and "
+                                                           "check when recording opens and closes it. Saves pictures in <folder> and exits."),
+                                            QStringLiteral("folder"));
+    parser.addOption(lampTestOption);
     const QCommandLineOption audioTestOption(QStringLiteral("audio-test"),
                                              QStringLiteral("Smoke test: open the audio editor, make a click track, find its beats, cut, "
                                                             "undo, run effects, zoom and save to the media; print each step, save pictures "
@@ -475,6 +482,11 @@ int main(int argc, char* argv[])
         auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
         if (window == nullptr) return 1;
         canawesome::app::startMarksTest(window);
+    }
+    if (parser.isSet(lampTestOption) && !engine.rootObjects().isEmpty()) {
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
+        if (window == nullptr) return 1;
+        canawesome::app::startLampTest(window, parser.value(lampTestOption));
     }
     if (parser.isSet(sidebarTestOption) && !engine.rootObjects().isEmpty()) {
         auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());

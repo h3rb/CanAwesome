@@ -48,6 +48,17 @@ To catch a moment you didn't know was coming, such as a bug or a great play, tic
 
 A replay starts on the last keyframe before the stretch, so it can run up to a second or two longer than you picked. Webcam, microphones and computer audio are kept too; cursor data for auto-zoom is not.
 
+### The face lamp
+
+A window of plain light that lights your face for the webcam. Under **While recording** on the Record tab, tick **Show Face Lamp** to have it open when you press Record, or press **Configure** to open it now. It is **left out of the recording**, even when you record the display it is on (Windows 10 version 2004 or later).
+
+- **Place it:** drag it by its title bar to any display and resize it. The button at its top right (or **F11**) fills the display, and brings the window back. Full screen, point at the top right corner, or touch the top of the screen, for a button that goes back to a window and an **X** that closes the lamp.
+- **Set the light:** drag over it. Left and right change the hue, up and down the intensity. **Allow XY Dragging to Change** in its right-click menu picks what a drag does: **Hue and Saturation**, **Hue and Intensity** or **Intensity** alone.
+- **Right-click** (or hold a finger on it) for the rest. **Change color...** has light bulbs from candle to daylight, full colors, and any red, green and blue; **Shape** makes it a circle, a ring, or a square that fills the window; **Play looping...** plays a GIF or a video over and over without its sound, in place of the light (the intensity still dims it, and choosing a color stops it); **Reset to Default** goes back to 2200 K white.
+- **Keep Open** (on to start with) leaves the lamp open after the recording ends. With it off, the lamp closes then.
+
+If you press Record with **Show Face Lamp** not ticked and the lamp already open, it stays open. CanAwesome remembers the lamp's display, place and size, whether it was full screen, and its light.
+
 ### Teleprompter
 
 Read your script while you record. Under **Teleprompter** on the Record tab, press **Load…** to open a script: plain text (`.txt`) or Markdown (`.md`, shown without its formatting marks). Tick **Show the teleprompter** for a window that stays on top of everything and is **left out of the recording**, even when you record the display it is on (Windows 10 version 2004 or later).

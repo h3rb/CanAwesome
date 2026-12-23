@@ -384,7 +384,10 @@ ApplicationWindow {
         window.whenSaved(() => openDialog.open())
     }
     onClosing: (close) => {
-        if (window.closeAnyway || !project.modified) return
+        if (window.closeAnyway || !project.modified) {
+            recorderPage.closeLamp()
+            return
+        }
         close.accepted = false
         window.whenSaved(() => { window.closeAnyway = true; window.close() })
     }

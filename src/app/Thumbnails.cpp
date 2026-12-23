@@ -131,7 +131,7 @@ QImage Thumbnails::toImage(const media::DecodedFrame& f, int height)
         const int sy = static_cast<int>(static_cast<std::int64_t>(y) * f.height / h);
         const std::uint8_t* yRow = f.planes[0] + static_cast<std::ptrdiff_t>(sy) * f.strides[0];
         const std::uint8_t* c1 = f.planes[1] + static_cast<std::ptrdiff_t>(sy / 2) * f.strides[1];
-        const std::uint8_t* c2 = f.layout == media::PlaneLayout::Yuv420p ? f.planes[2] + static_cast<std::ptrdiff_t>(sy / 2) * f.strides[2] : nullptr;
+        const std::uint8_t* c2 = f.layout != media::PlaneLayout::Nv12 ? f.planes[2] + static_cast<std::ptrdiff_t>(sy / 2) * f.strides[2] : nullptr;
         auto* line = reinterpret_cast<QRgb*>(out.scanLine(y));
         for (int x = 0; x < w; ++x) {
             const int sx = static_cast<int>(static_cast<std::int64_t>(x) * f.width / w);

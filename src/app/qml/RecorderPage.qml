@@ -144,6 +144,7 @@ Pane {
         property string cameras: ""  // webcam ids as a JSON array; empty until the first recording
         property alias dimRegion: dimBox.checked
         property alias outlineWindow: outlineBox.checked
+        property bool showFaceLamp: false
     }
 
     // What to record, as the radio buttons show it.
@@ -317,10 +318,42 @@ Pane {
 
     property var pendingConfig: null
 
+    // The face lamp. Record shows it when Show Face Lamp is ticked, before the count down so the light is there from
+    // the first frame; with Keep Open off (its right-click menu) it closes when the recording ends.
+    FaceLampWindow { id: faceLamp }
+    // This press of Record opened it, for a count down that is then cancelled.
+    property bool lampOpenedForRecord: false
+    function lampForRecording() {
+        if (!saved.showFaceLamp) {
+            // Not ticked, but the lamp may be showing (opened with Configure): it stays as it is, and the tick box too.
+            return
+        }
+        if (faceLamp.visible) return
+        faceLamp.open(false)
+        page.lampOpenedForRecord = true
+    }
+    function lampAfterRecording() {
+        page.lampOpenedForRecord = false
+        if (!faceLamp.keepOpen) faceLamp.close()
+    }
+    // CanAwesome is closing: the lamp alone would keep it running.
+    function closeLamp() { faceLamp.close() }
+    Connections {
+        target: rec
+        // Here for recordings started without the button too (record.start).
+        function onRecordingChanged() {
+            if (rec.recording) page.lampForRecording()
+            else page.lampAfterRecording()
+        }
+    }
+
     function begin(config) {
         const plan = page.plannedSources
         page.recordingScreenLabel = page.screenLabel()
-        if (!rec.start(config)) return
+        if (!rec.start(config)) {
+            if (page.lampOpenedForRecord) page.lampAfterRecording()
+            return
+        }
         page.applyStartOff(plan)
         if (page.whileRecording === "deck") {
             controlDeck.screenLabel = page.recordingScreenLabel
@@ -338,6 +371,7 @@ Pane {
         if (countdown.running) {
             countdown.cancel()
             page.pendingConfig = null
+            if (page.lampOpenedForRecord) page.lampAfterRecording()
             return
         }
         if (rec.recording) {
@@ -368,6 +402,7 @@ Pane {
             return
         }
         page.pendingConfig = config
+        page.lampForRecording()
         countdown.targetScreen = target === "none" ? page.Window.window.screen
                                                    : page.screenFor(rec.displays[Math.max(0, displayBox.currentIndex)])
         countdown.seconds = countdownSeconds.value
@@ -879,6 +914,27 @@ Pane {
                             ToolTip.delay: 400
                             ToolTip.text: modelData.tip
                         }
+                    }
+                }
+
+                Item { implicitWidth: 1; implicitHeight: 1 }
+                RowLayout {
+                    CheckBox {
+                        objectName: "showFaceLamp"
+                        text: qsTr("Show Face Lamp")
+                        checked: saved.showFaceLamp
+                        onToggled: saved.showFaceLamp = checked
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 400
+                        ToolTip.text: qsTr("Open a window of plain light when you press Record, to light your face for the webcam. It stays out of the recording")
+                    }
+                    Button {
+                        objectName: "configureFaceLamp"
+                        text: qsTr("Configure")
+                        onClicked: faceLamp.open(true)
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 400
+                        ToolTip.text: qsTr("Open the lamp now, to place it and set its light: drag over it to change the colour, right-click it for the rest")
                     }
                 }
 

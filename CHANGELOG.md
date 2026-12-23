@@ -5,6 +5,7 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 ## [Unreleased]
 
 ### Added
+- The face lamp: a window of light for your face at the webcam, left out of the recording. **Show Face Lamp**, under **While recording** on the Record tab, opens it when you press Record, and **Configure** opens it right away. Drag over it to change its hue, saturation or intensity; right-click it to pick a light bulb or any color, make it a circle, a ring or a square, or play a GIF or video in a loop. It goes full screen on any display and remembers where it was.
 - The Record strip's level meters move before you press Record, for each microphone and computer audio that starts on, at the volume its slider is set to. A device that cannot be heard says why when you point at its button.
 - A recording's mouse actions (cursor, clicks and right clicks) sit on a mouse track of their own, linked to the recording, and follow it on the picture wherever it is moved, scaled, turned, flipped or cropped, even when unlinked to slide them in time. Clicks and right clicks show as ticks along the mouse clip. Projects made before this get their mouse tracks when opened.
 - Choose the cursor's shape (arrow, pointing hand, dot, ring, crosshair) and colour, and the shape and colour of the mark at each click and each right click (ring, ripple, burst, square, dot, or a small mouse with that button lit). Right clicks are marked now, in blue by default.
@@ -45,7 +46,7 @@ User-visible changes, newest first. Format: [Keep a Changelog](https://keepachan
 - The Record tab is in sections: Screen Capture at the top, then Peripherals, with microphones and webcams side by side and one Refresh button for both at the right end of its heading. "Minimize this window until I stop" is now one of two choices, with the control deck; pick either, or click the one picked to have neither.
 
 ### Fixed
-
+- GIFs on the timeline have the right colors in their thumbnails.
 - The cursor in a window recording sat a few pixels off across (up and down was right): the window's invisible resize borders were recorded with it. They are cut away now, so the picture and the cursor line up.
 - MP4 export and recording work on a PC without a hardware video encoder (a virtual machine, a remote desktop, an older or basic graphics card): CanAwesome encodes in software instead, with Windows' own H.264 encoder or OpenH264. It is slower than a graphics card's encoder, and a recording at a high frame rate may drop frames, but nothing refuses. The export message names the encoder, marked "(software)". HEVC still needs a hardware encoder or Windows' HEVC Video Extensions.
 - On a PC whose graphics have no hardware video encoder (such as a virtual machine), recording now reports that instead of failing with an unknown error.
