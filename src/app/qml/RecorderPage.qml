@@ -801,6 +801,27 @@ Pane {
 
                 SectionHeader { text: qsTr("Recording") }
 
+                Label { text: replayBox.checked ? qsTr("Save Replay will") : qsTr("When I stop") }
+                ComboBox {
+                    id: whenStoppedBox
+                    objectName: "whenStoppedBox"
+                    Layout.fillWidth: true
+                    // As wide as the three While recording choices.
+                    Layout.maximumWidth: whileChoices.implicitWidth
+                    textRole: "text"
+                    valueRole: "value"
+                    model: [{ text: qsTr("Add the recording to the end of the timeline"), value: "end" },
+                            { text: qsTr("Add the recording to the beginning of the timeline"), value: "start" },
+                            { text: qsTr("Save and add to the Collected Media"), value: "media" },
+                            { text: qsTr("Insert at the cursor frame"), value: "cursor" }]
+                    // Before this choice there was a tick box: unticked kept it off the timeline.
+                    currentIndex: saved.whenStopped >= 0 ? saved.whenStopped : saved.addToTimeline ? 0 : 2
+                    onActivated: saved.whenStopped = currentIndex
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 400
+                    ToolTip.text: qsTr("Where a finished recording goes. At the beginning or the cursor, what is already there moves later to make room; Collected Media keeps it off the timeline, ready to drag on")
+                }
+
                 Label { text: qsTr("Computer audio") }
                 CheckBox { id: systemAudio; text: qsTr("Record what the speakers play, on its own track"); ToolTip.visible: hovered; ToolTip.text: qsTr("Record what plays through the speakers, such as a game or a call, on a track of its own") }
 
@@ -872,53 +893,53 @@ Pane {
                 }
 
                 Label { text: qsTr("While recording") }
-                // Exactly one of the three.
                 RowLayout {
-                    objectName: "whileRecordingChoices"
-                    spacing: 6
-                    ButtonGroup { id: whileGroup }
-                    Repeater {
-                        model: [{ mode: "open", text: qsTr("Keep this window open"), name: "openChoice",
-                                  tip: qsTr("Leave this window as it is while recording; this strip becomes the controls") },
-                                { mode: "deck", text: qsTr("Control deck"), name: "deckChoice",
-                                  tip: qsTr("Swap this window for a small one you can drag anywhere: switch each source off and on with a click, pause, or stop and edit. It stays out of the recording") },
-                                { mode: "minimize", text: qsTr("Minimize"), name: "minimizeChoice",
-                                  tip: qsTr("Get CanAwesome out of the way while recording. Ctrl+Shift+R or the notification-area icon stops it") }]
-                        AbstractButton {
-                            id: choice
-                            required property var modelData
-                            required property int index
-                            objectName: modelData.name
-                            text: modelData.text
-                            checkable: true
-                            checked: page.whileRecording === modelData.mode
-                            ButtonGroup.group: whileGroup
-                            hoverEnabled: true
-                            implicitHeight: 28
-                            implicitWidth: choiceLabel.implicitWidth + 20
-                            background: Rectangle {
-                                radius: 14
-                                color: choice.checked ? (choice.hovered ? "#1e3a5f" : "#172f4d") : choice.hovered ? "#2a2a30" : "#202024"
-                                border.color: choice.checked ? "#3b82f6" : "#3f3f46"
+                    spacing: 12
+                    // Exactly one of the three.
+                    RowLayout {
+                        id: whileChoices
+                        objectName: "whileRecordingChoices"
+                        spacing: 6
+                        ButtonGroup { id: whileGroup }
+                        Repeater {
+                            model: [{ mode: "open", text: qsTr("Keep this window open"), name: "openChoice",
+                                      tip: qsTr("Leave this window as it is while recording; this strip becomes the controls") },
+                                    { mode: "deck", text: qsTr("Control deck"), name: "deckChoice",
+                                      tip: qsTr("Swap this window for a small one you can drag anywhere: switch each source off and on with a click, pause, or stop and edit. It stays out of the recording") },
+                                    { mode: "minimize", text: qsTr("Minimize"), name: "minimizeChoice",
+                                      tip: qsTr("Get CanAwesome out of the way while recording. Ctrl+Shift+R or the notification-area icon stops it") }]
+                            AbstractButton {
+                                id: choice
+                                required property var modelData
+                                required property int index
+                                objectName: modelData.name
+                                text: modelData.text
+                                checkable: true
+                                checked: page.whileRecording === modelData.mode
+                                ButtonGroup.group: whileGroup
+                                hoverEnabled: true
+                                implicitHeight: 28
+                                implicitWidth: choiceLabel.implicitWidth + 20
+                                background: Rectangle {
+                                    radius: 14
+                                    color: choice.checked ? (choice.hovered ? "#1e3a5f" : "#172f4d") : choice.hovered ? "#2a2a30" : "#202024"
+                                    border.color: choice.checked ? "#3b82f6" : "#3f3f46"
+                                }
+                                contentItem: Label {
+                                    id: choiceLabel
+                                    text: choice.text
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    font.pixelSize: 12
+                                    color: choice.checked ? "#e4e4e7" : "#a1a1aa"
+                                }
+                                onClicked: page.pickWhileRecording(modelData.mode)
+                                ToolTip.visible: hovered
+                                ToolTip.delay: 400
+                                ToolTip.text: modelData.tip
                             }
-                            contentItem: Label {
-                                id: choiceLabel
-                                text: choice.text
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                                font.pixelSize: 12
-                                color: choice.checked ? "#e4e4e7" : "#a1a1aa"
-                            }
-                            onClicked: page.pickWhileRecording(modelData.mode)
-                            ToolTip.visible: hovered
-                            ToolTip.delay: 400
-                            ToolTip.text: modelData.tip
                         }
                     }
-                }
-
-                Item { implicitWidth: 1; implicitHeight: 1 }
-                RowLayout {
                     CheckBox {
                         objectName: "showFaceLamp"
                         text: qsTr("Show Face Lamp")
@@ -936,26 +957,6 @@ Pane {
                         ToolTip.delay: 400
                         ToolTip.text: qsTr("Open the lamp now, to place it and set its light: drag over it to change the colour, right-click it for the rest")
                     }
-                }
-
-                Label { text: replayBox.checked ? qsTr("Save Replay will") : qsTr("When I stop") }
-                ComboBox {
-                    id: whenStoppedBox
-                    objectName: "whenStoppedBox"
-                    Layout.fillWidth: true
-                    Layout.maximumWidth: 420
-                    textRole: "text"
-                    valueRole: "value"
-                    model: [{ text: qsTr("Add the recording to the end of the timeline"), value: "end" },
-                            { text: qsTr("Add the recording to the beginning of the timeline"), value: "start" },
-                            { text: qsTr("Save and add to the Collected Media"), value: "media" },
-                            { text: qsTr("Insert at the cursor frame"), value: "cursor" }]
-                    // Before this choice there was a tick box: unticked kept it off the timeline.
-                    currentIndex: saved.whenStopped >= 0 ? saved.whenStopped : saved.addToTimeline ? 0 : 2
-                    onActivated: saved.whenStopped = currentIndex
-                    ToolTip.visible: hovered
-                    ToolTip.delay: 400
-                    ToolTip.text: qsTr("Where a finished recording goes. At the beginning or the cursor, what is already there moves later to make room; Collected Media keeps it off the timeline, ready to drag on")
                 }
 
                 SectionHeader { text: qsTr("Teleprompter") }
