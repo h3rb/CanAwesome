@@ -58,6 +58,12 @@ build\windows-msvc-release\canawesome.exe --lamp-test <folder>
 Drives the face lamp (`FaceLampWindow.qml`, `FaceLamp.cpp`): its shapes, dragging, full screen and back, its place after closing, the menu and the colour dialog, `<folder>/loop.gif` and `loop.mp4` in a loop if they are there, and when recording opens and closes it. It records the main display for a second or two, three times, and leaves those files and pictures of the lamp in the folder. `RecorderPage.lampForRecording()` decides what pressing Record does to the lamp.
 
 ```powershell
+build\windows-msvc-release\canawesome.exe --close-test outline
+```
+
+Shows one of the windows that stand apart from the main one (`outline`, `dimmer`, `deck`, `lamp`, `prompter` or `audio`), closes the main window and checks that ends CanAwesome; if not, it names the windows still showing. Qt quits when the last window without a transient parent closes, so a new window with `transientParent: null` must go in `RecorderPage.closeWindows()` (or follow `RecorderPage.closing`). `deck` records the main display for a few seconds into `canawesome-close-test` in the temporary folder: delete it afterwards.
+
+```powershell
 build\windows-msvc-release\canawesome.exe --hotkey-test
 ```
 

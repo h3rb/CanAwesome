@@ -336,8 +336,13 @@ Pane {
         page.lampOpenedForRecord = false
         if (!faceLamp.keepOpen) faceLamp.close()
     }
-    // CanAwesome is closing: the lamp alone would keep it running.
-    function closeLamp() { faceLamp.close() }
+    // The main window has closed. The lamp, the control deck and the marks on the desktop are windows of their own,
+    // and any one left showing would keep CanAwesome running with nothing to close it by.
+    property bool closing: false
+    function closeWindows() {
+        page.closing = true
+        faceLamp.close()
+    }
     Connections {
         target: rec
         // Here for recordings started without the button too (record.start).
@@ -547,7 +552,7 @@ Pane {
     ControlDeck {
         id: controlDeck
         recorder: rec
-        visible: page.deckShown && rec.recording
+        visible: page.deckShown && rec.recording && !page.closing
         replayHotkeyReady: replayHotkey.registered
         onStopAndEditRequested: page.stopAndEdit()
         onStopRequested: rec.stop()
@@ -1456,7 +1461,7 @@ Pane {
         id: recordMarks
         objectName: "recordMarks"
         owner: page.Window.window
-        active: page.visible && !regionPicker.showing
+        active: page.visible && !regionPicker.showing && !page.closing
         recording: rec.recording
         dimOn: sourceRegion.checked && dimBox.checked
         displays: rec.displays
