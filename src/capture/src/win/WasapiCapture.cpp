@@ -275,7 +275,13 @@ std::vector<AudioDeviceInfo> listAudioDevices()
 
 std::unique_ptr<AudioCapture> createAudioCapture(const std::string& id)
 {
-    return std::make_unique<WasapiCapture>(id);
+    try {
+        return std::make_unique<WasapiCapture>(id);
+    } catch (const winrt::hresult_error& e) {
+        // Not a std::exception: say it as the std::runtime_error callers expect (microphone access turned off
+        // in Windows, or another app holding the device).
+        throw std::runtime_error("cannot open the audio device: " + winrt::to_string(e.message()));
+    }
 }
 
 } // namespace canawesome::capture
